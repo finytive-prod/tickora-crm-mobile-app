@@ -60,39 +60,8 @@ class LeadCallLogsTab extends StatefulWidget {
     if (cleanItemLeadId.isNotEmpty && cleanItemLeadId != lead.id) {
       return false;
     }
-    if (leadPhones.isEmpty) return true;
-
-    final fromUsable = AutoCallRecordingUploader.isUsablePhone(fromNumber);
-    final toUsable = AutoCallRecordingUploader.isUsablePhone(toNumber);
-
-    for (final lp in leadPhones) {
-      if (AutoCallRecordingUploader.phonesMatch(fromNumber, lp) ||
-          AutoCallRecordingUploader.phonesMatch(toNumber, lp)) {
-        return true;
-      }
-    }
-
-    if (fromUsable && toUsable) {
-      return false;
-    }
-
-    final b = bound.trim().toUpperCase();
-    if (b.startsWith('OUT') && toUsable) return false;
-    if ((b == 'IN' || b.startsWith('INC') || b.startsWith('INB')) && fromUsable) {
-      return false;
-    }
-
-    if (fileName != null &&
-        fileName.trim().isNotEmpty &&
-        leadPhones.every(
-          (lp) => AutoCallRecordingUploader.hasConflictingPhoneInFileName(
-            fileName,
-            lp,
-          ),
-        )) {
-      return false;
-    }
-
+    // Keep historical call logs and audios returned for this lead even if
+    // the lead's phone number was later changed.
     return true;
   }
 
