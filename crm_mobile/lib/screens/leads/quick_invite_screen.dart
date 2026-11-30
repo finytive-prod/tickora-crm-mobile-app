@@ -14,6 +14,7 @@ import 'package:crm_mobile/core/utils/validators.dart';
 import 'package:crm_mobile/core/utils/form_validator_utils.dart';
 import 'package:crm_mobile/models/lead.dart';
 import 'package:crm_mobile/models/staff_user.dart';
+import 'package:crm_mobile/usecases/get_lead_sources_usecase.dart';
 import 'package:crm_mobile/usecases/get_staff_users_usecase.dart';
 import 'package:crm_mobile/repositories/leads_repository.dart';
 import 'package:crm_mobile/screens/leads/lead_details_screen.dart';
@@ -63,6 +64,13 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
       _checkPhoneNumber(widget.initialPhoneNumber!);
     }
     _loadCurrentUser();
+    final cachedSources = LeadsBloc.cachedSources;
+    if (cachedSources != null && cachedSources.isNotEmpty) {
+      _cachedSources = List<LeadSource>.from(cachedSources);
+      _selectedSource ??= _cachedSources.first.id;
+    } else {
+      _fetchSourcesDirectly();
+    }
     context.read<LeadsBloc>().add(const FetchStaffUsers());
     context.read<LeadsBloc>().add(FetchLeadStatuses());
     context.read<LeadsBloc>().add(FetchLeadSources());
@@ -216,6 +224,30 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
           }
         },
       );
+    } catch (_) {}
+  }
+
+  Future<void> _fetchSourcesDirectly({int attempt = 0}) async {
+    if (!sl.isRegistered<GetLeadSourcesUseCase>()) return;
+    try {
+      final result = await sl<GetLeadSourcesUseCase>()();
+      if (!mounted) return;
+      bool loaded = false;
+      result.fold((_) {}, (sources) {
+        if (sources.isNotEmpty) {
+          loaded = true;
+          setState(() {
+            _cachedSources = sources;
+            _selectedSource ??= sources.first.id;
+          });
+        }
+      });
+      if (!loaded && attempt < 1 && _cachedSources.isEmpty) {
+        await Future.delayed(const Duration(seconds: 1));
+        if (mounted && _cachedSources.isEmpty) {
+          await _fetchSourcesDirectly(attempt: attempt + 1);
+        }
+      }
     } catch (_) {}
   }
 
@@ -408,7 +440,9 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
 
                     final sourcesToUse = (state is LeadsLoaded && state.sources.isNotEmpty)
                         ? state.sources
-                        : _cachedSources;
+                        : (_cachedSources.isNotEmpty
+                            ? _cachedSources
+                            : (LeadsBloc.cachedSources ?? const <LeadSource>[]));
                     if (_selectedSource == null && sourcesToUse.isNotEmpty) {
                       _selectedSource = sourcesToUse.first.id;
                     }
@@ -679,7 +713,7 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
                                     return ElevatedButton(
                                       onPressed: isLoading ? null : _onCreate,
                                       style: ElevatedButton.styleFrom(
-                                        backgroundColor: const Color(0xFFD32F2F),
+                                        backgroundColor: AppColors.primary,
                                         elevation: 0,
                                         shape: RoundedRectangleBorder(
                                           borderRadius: BorderRadius.circular(8),

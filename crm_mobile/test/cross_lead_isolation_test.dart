@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dartz/dartz.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:crm_mobile/blocs/leads_bloc.dart';
@@ -325,7 +326,7 @@ void main() {
       }
     });
 
-    test('itemBelongsToLead rejects mismatched leadId, foreign phone, and conflicting filename', () {
+    test('itemBelongsToLead rejects mismatched leadId and preserves old-number logs for same lead', () {
       final phones = LeadCallLogsTab.collectUsableLeadPhones(lead);
 
       // Mismatched itemLeadId even if phone matches
@@ -341,7 +342,7 @@ void main() {
         isFalse,
       );
 
-      // Foreign number even if itemLeadId matches
+      // Historical call log with old lead number stays visible when lead number changes
       expect(
         LeadCallLogsTab.itemBelongsToLead(
           itemLeadId: 'lead-A',
@@ -351,10 +352,23 @@ void main() {
           lead: lead,
           leadPhones: phones,
         ),
-        isFalse,
+        isTrue,
       );
 
-      // Placeholder numbers with conflicting 10-digit filename
+      // Historical call log without itemLeadId returned by /leads/{id}/call-history stays visible
+      expect(
+        LeadCallLogsTab.itemBelongsToLead(
+          itemLeadId: '',
+          fromNumber: '9000011111',
+          toNumber: '9111222333',
+          bound: 'IN',
+          lead: lead,
+          leadPhones: phones,
+        ),
+        isTrue,
+      );
+
+      // Historical audio with old number in filename stays visible
       expect(
         LeadCallLogsTab.itemBelongsToLead(
           itemLeadId: 'lead-A',
@@ -365,7 +379,7 @@ void main() {
           leadPhones: phones,
           fileName: 'Call recording 9000011111_261112_100000.m4a',
         ),
-        isFalse,
+        isTrue,
       );
 
       // Placeholder numbers without conflicting filename stay allowed
@@ -381,6 +395,60 @@ void main() {
         ),
         isTrue,
       );
+    });
+
+    testWidgets('LeadCallLogsTab renders old-number call logs and audios after lead number change', (tester) async {
+      final updatedLead = _makeLead(
+        id: 'lead-A',
+        phone: '+919876543210',
+      );
+      final oldCallLog = _makeCallLog(
+        id: 'old-log-1',
+        leadId: 'lead-A',
+        fromNumber: '9111222333',
+        toNumber: '9000011111',
+        bound: 'OUT',
+      );
+      final oldAudio = _makeAudio(
+        id: 'old-aud-1',
+        leadId: 'lead-A',
+        fileName: 'Call recording 9000011111_261112_100000.m4a',
+        fromNumber: '9111222333',
+        toNumber: '9000011111',
+        bound: 'OUT',
+      );
+
+      final loadedState = LeadDetailsLoaded(
+        updatedLead,
+        audios: [oldAudio],
+        callLogs: LeadCallLogResponse(
+          totalCalls: 1,
+          totalInboundCalls: 0,
+          totalOutboundCalls: 1,
+          totalMissedCalls: 0,
+          totalDuration: 30,
+          callHistory: [oldCallLog],
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: LeadCallLogsTab(state: loadedState),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Call History (1)'), findsOneWidget);
+      expect(find.text('9000011111'), findsOneWidget);
+      expect(find.text('No call logs found for this lead.'), findsNothing);
+
+      await tester.tap(find.text('Audio Recordings'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Audio Recordings (1)'), findsOneWidget);
+      expect(find.text('No audio recordings found for this lead.'), findsNothing);
     });
   });
 
