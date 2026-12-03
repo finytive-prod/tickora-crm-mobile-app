@@ -17,6 +17,7 @@ class ErrorHandler {
   }
 
   static ApiException _handleDioError(DioException error) {
+    if (error.error is ApiException) return error.error as ApiException;
     switch (error.type) {
       case DioExceptionType.connectionTimeout:
         return ApiException(message: 'Connection timed out. Please check your internet connection.');

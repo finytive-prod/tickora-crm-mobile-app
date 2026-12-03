@@ -31,7 +31,9 @@ class LoginBloc extends Bloc<LoginEvent, LoginState> {
     final service = oauthService ?? (sl.isRegistered<OAuthService>() ? sl<OAuthService>() : null);
     if (service != null) {
       _oauthSubscription = service.callbackStream.listen((result) {
-        if (result.isSuccess && result.user != null) {
+        if (result.isCancelled) {
+          add(LoginOAuthCancelled());
+        } else if (result.isSuccess && result.user != null) {
           add(LoginOAuthCallbackReceived(result.user!));
         } else {
           add(LoginOAuthFailed(result.errorMessage ?? 'Authentication failed'));
@@ -55,7 +57,7 @@ class LoginBloc extends Bloc<LoginEvent, LoginState> {
 
       if (!launched) {
         emit(const LoginFailure(
-          'Could not open in-app login. Please try again.',
+          'Could not open secure login. Please check that a browser is installed and try again.',
         ));
       }
     } catch (e) {

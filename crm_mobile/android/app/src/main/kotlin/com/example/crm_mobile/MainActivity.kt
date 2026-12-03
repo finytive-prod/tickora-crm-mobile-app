@@ -37,6 +37,7 @@ class MainActivity: FlutterActivity() {
     private var initialOverlayLeadId: String? = null
 
     override fun onDestroy() {
+        OAuthWebViewManager.dismiss(this)
         if (methodChannelInstance == methodChannel) {
             methodChannelInstance = null
         }
@@ -430,9 +431,11 @@ class MainActivity: FlutterActivity() {
                         result.error("INVALID_ARGS", "OAuth URL cannot be empty", null)
                         return@setMethodCallHandler
                     }
-                    OAuthWebViewManager.open(this, url, redirectUri) { callbackUrl ->
-                        result.success(callbackUrl)
-                    }
+                    OAuthWebViewManager.open(
+                        this, url, redirectUri,
+                        onComplete = { callbackUrl -> result.success(callbackUrl) },
+                        onFailure = { code -> result.error(code, "Secure login browser could not load", null) }
+                    )
                 }
                 "closeOAuthWebView" -> {
                     OAuthWebViewManager.dismiss()

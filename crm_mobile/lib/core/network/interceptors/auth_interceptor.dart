@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:crm_mobile/core/network/api_constants.dart';
+import 'package:crm_mobile/core/network/api_exception.dart';
 import 'package:crm_mobile/core/services/secure_token_storage.dart';
 import 'package:crm_mobile/core/services/oauth_service.dart';
 import 'package:crm_mobile/injection/injection.dart';
@@ -12,12 +13,15 @@ class AuthInterceptor extends Interceptor {
   final SecureTokenStorage _tokenStorage;
   final Function() onSessionExpired;
   OAuthService? _oauthService;
+  final Dio Function(BaseOptions) _retryClientFactory;
 
   AuthInterceptor(
     this._tokenStorage, {
     required this.onSessionExpired,
     OAuthService? oauthService,
-  }) : _oauthService = oauthService;
+    Dio Function(BaseOptions)? retryClientFactory,
+  }) : _oauthService = oauthService,
+       _retryClientFactory = retryClientFactory ?? ((options) => Dio(options));
 
   void setOAuthService(OAuthService oauthService) {
     _oauthService = oauthService;
@@ -120,7 +124,7 @@ class AuthInterceptor extends Interceptor {
 
   /// Resolves the valid tenant ID either from storage or from token claims.
   static String? resolveTenantId(String? token) {
-    return getStoredTenantId() ?? extractTenantIdFromToken(token);
+    return extractTenantIdFromToken(token) ?? getStoredTenantId();
   }
 
   @override
@@ -136,6 +140,8 @@ class AuthInterceptor extends Interceptor {
     }
 
     try {
+      final generation = _oauthService?.sessionGeneration;
+      if (generation != null) options.extra['authSessionGeneration'] = generation;
       String? token = await _tokenStorage.getAccessToken();
 
       if (token != null && token.isNotEmpty) {
@@ -157,22 +163,33 @@ class AuthInterceptor extends Interceptor {
           // Let the server make the final decision with the current token.
         }
 
+        if (generation != _oauthService?.sessionGeneration) {
+          return handler.reject(DioException(
+            requestOptions: options,
+            type: DioExceptionType.cancel,
+            message: 'Session changed before request was sent.',
+          ));
+        }
         options.headers['Authorization'] = 'Bearer $token';
 
         // Check if existing tenant header is present and valid
         final existingTenantHeader = options.headers['X-Tenant-ID']?.toString() ??
             options.headers['x-tenant-id']?.toString();
 
-        if (isValidTenantId(existingTenantHeader)) {
-          // Normalize to standard 'X-Tenant-ID'
-          options.headers['X-Tenant-ID'] = existingTenantHeader!.trim();
+        final tokenTenant = extractTenantIdFromToken(token);
+        if (isValidTenantId(tokenTenant)) {
           options.headers.remove('x-tenant-id');
+          options.headers['X-Tenant-ID'] = tokenTenant!.trim();
+        } else if (isValidTenantId(existingTenantHeader)) {
+          // Normalize to standard 'X-Tenant-ID'
+          options.headers.remove('x-tenant-id');
+          options.headers['X-Tenant-ID'] = existingTenantHeader!.trim();
         } else {
           // Resolve valid tenant ID from prefs or token claims
           final resolvedTenant = resolveTenantId(token);
           if (isValidTenantId(resolvedTenant)) {
-            options.headers['X-Tenant-ID'] = resolvedTenant!.trim();
             options.headers.remove('x-tenant-id');
+            options.headers['X-Tenant-ID'] = resolvedTenant!.trim();
           } else {
             // Strip any invalid or 'null' tenant headers
             options.headers.remove('X-Tenant-ID');
@@ -200,6 +217,11 @@ class AuthInterceptor extends Interceptor {
     final isBackground = err.requestOptions.extra['isBackground'] == true;
     final is401 = err.response?.statusCode == 401;
     final isRetry = err.requestOptions.extra['isRetry'] == true;
+    final requestGeneration = err.requestOptions.extra['authSessionGeneration'];
+    bool sameSession() => requestGeneration == null ||
+        requestGeneration == _oauthService?.sessionGeneration;
+
+    if (!sameSession()) return super.onError(err, handler);
 
     // Never log out on background/non-critical probe requests
     if (isBackground) {
@@ -210,25 +232,35 @@ class AuthInterceptor extends Interceptor {
       err.requestOptions.extra['isRetry'] = true;
 
       final refreshToken = await _tokenStorage.getRefreshToken();
-      if (refreshToken != null && refreshToken.isNotEmpty) {
+      final storedToken = await _tokenStorage.getAccessToken();
+      final failedHeader = err.requestOptions.headers['Authorization']?.toString();
+      final newerToken = storedToken != null && storedToken.isNotEmpty &&
+          failedHeader != 'Bearer $storedToken' && !await _tokenStorage.isTokenExpired();
+      if (newerToken || (refreshToken != null && refreshToken.isNotEmpty)) {
         String? newToken;
         try {
-          newToken = await _oauthService!.refreshToken();
+          // A late 401 for an older access token must not rotate refresh tokens again.
+          newToken = newerToken ? storedToken : await _oauthService!.refreshToken();
         } catch (e) {
           debugPrint('AuthInterceptor: Retry refresh error: $e');
         }
 
+        if (!sameSession()) return super.onError(err, handler);
         if (newToken != null && newToken.isNotEmpty) {
           // Update authorization header with refreshed token
           err.requestOptions.headers['Authorization'] = 'Bearer $newToken';
 
           // Ensure X-Tenant-ID header is present and valid
           final currentTenant = err.requestOptions.headers['X-Tenant-ID']?.toString();
-          if (!isValidTenantId(currentTenant)) {
+          final tokenTenant = extractTenantIdFromToken(newToken);
+          if (isValidTenantId(tokenTenant)) {
+            err.requestOptions.headers.remove('x-tenant-id');
+            err.requestOptions.headers['X-Tenant-ID'] = tokenTenant!.trim();
+          } else if (!isValidTenantId(currentTenant)) {
             final validTenant = resolveTenantId(newToken);
             if (isValidTenantId(validTenant)) {
-              err.requestOptions.headers['X-Tenant-ID'] = validTenant!.trim();
               err.requestOptions.headers.remove('x-tenant-id');
+              err.requestOptions.headers['X-Tenant-ID'] = validTenant!.trim();
             }
           }
 
@@ -240,7 +272,7 @@ class AuthInterceptor extends Interceptor {
                 : ApiUrl.rawBaseUrl;
           }
 
-          final retryDio = Dio(
+          final retryDio = _retryClientFactory(
             BaseOptions(
               baseUrl: reqBaseUrl,
               connectTimeout: err.requestOptions.connectTimeout ??
@@ -257,7 +289,8 @@ class AuthInterceptor extends Interceptor {
             return handler.resolve(response);
           } on DioException catch (retryErr) {
             // Only if the retried request with a fresh token STILL gives 401 is session invalid
-            if (retryErr.response?.statusCode == 401) {
+            if (retryErr.response?.statusCode == 401 && sameSession() &&
+                await _tokenStorage.getAccessToken() == newToken) {
               debugPrint('AuthInterceptor: Retried request returned 401 even with fresh token; session invalid.');
               await _tokenStorage.clearTokens();
               onSessionExpired();
@@ -266,7 +299,19 @@ class AuthInterceptor extends Interceptor {
           } catch (retryOtherErr) {
             debugPrint('AuthInterceptor: Retry request non-dio error: $retryOtherErr');
             return handler.reject(err);
+          } finally {
+            retryDio.close();
           }
+        }
+
+        if (sameSession() && await _tokenStorage.getAccessToken() != null) {
+          return handler.reject(DioException(
+            requestOptions: err.requestOptions,
+            error: ApiException(
+              message: 'Your session could not be renewed. Please check your connection and try again.',
+              statusCode: 503,
+            ),
+          ));
         }
       }
 
