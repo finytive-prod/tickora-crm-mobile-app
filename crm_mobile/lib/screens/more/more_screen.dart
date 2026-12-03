@@ -14,10 +14,6 @@ import 'package:crm_mobile/screens/pipeline/lead_pipeline_screen.dart';
 import 'package:crm_mobile/repositories/login_repository.dart';
 import 'package:crm_mobile/screens/profile/profile_screen.dart';
 import 'package:crm_mobile/widgets/call_log_icon.dart';
-import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:crm_mobile/blocs/leads_bloc.dart';
-import 'package:crm_mobile/blocs/leads_event.dart';
-import 'package:crm_mobile/screens/reports/reports_screen.dart';
 import 'package:crm_mobile/screens/more/block_numbers_screen.dart';
 import 'package:crm_mobile/screens/more/logs_screen.dart';
 import 'package:crm_mobile/screens/calls/calls_screen.dart';
@@ -140,34 +136,45 @@ class _MoreScreenState extends State<MoreScreen> {
                   borderRadius: BorderRadius.circular(8),
                 ),
               ),
-              onPressed: () {
+              onPressed: () async {
                 Navigator.of(dialogContext).pop();
                 NavigationService.isAppReady = false;
                 NavigationService.isLoginScreenActive = true;
-
-                Navigator.of(context).pushAndRemoveUntil(
-                  MaterialPageRoute(
-                    builder: (context) => const LoginScreen(),
+                // Keep sign-in unavailable until every old-session cleanup has finished.
+                showDialog<void>(
+                  context: context,
+                  barrierDismissible: false,
+                  builder: (_) => const PopScope(
+                    canPop: false,
+                    child: AlertDialog(
+                      content: Row(children: [
+                        CircularProgressIndicator(),
+                        SizedBox(width: 24),
+                        Text('Signing out...'),
+                      ]),
+                    ),
                   ),
-                  (Route<dynamic> route) => false,
                 );
-
-                // Run cleanup in background without delaying navigation
-                () async {
+                try {
                   try {
                     if (sl.isRegistered<LoginRepository>()) {
                       await sl<LoginRepository>().logout();
                     }
                   } catch (_) {}
 
-                  if (sl.isRegistered<SharedPreferences>()) {
-                    await sl<SharedPreferences>().clear();
-                  }
-                  sl<PrivilegeService>().clearPrivileges();
+                  if (sl.isRegistered<PrivilegeService>()) sl<PrivilegeService>().clearPrivileges();
                   try {
-                    await FcmService.instance.deleteToken();
+                    await FcmService.instance.deleteToken().timeout(const Duration(seconds: 5));
                   } catch (_) {}
-                }();
+                } finally {
+                  if (context.mounted) {
+                    Navigator.of(context, rootNavigator: true).pop();
+                    Navigator.of(context).pushAndRemoveUntil(
+                      MaterialPageRoute(builder: (_) => const LoginScreen()),
+                      (_) => false,
+                    );
+                  }
+                }
               },
               child: const Text(
                 'Logout',

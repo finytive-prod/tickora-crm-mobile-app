@@ -13,6 +13,7 @@ class LoginBloc extends Bloc<LoginEvent, LoginState> {
   final LoginUseCase loginUseCase;
   final OAuthService? oauthService;
   StreamSubscription<OAuthCallbackResult>? _oauthSubscription;
+  int _attempt = 0;
 
   LoginBloc({
     required this.loginUseCase,
@@ -47,6 +48,8 @@ class LoginBloc extends Bloc<LoginEvent, LoginState> {
     LoginOAuthInitiated event,
     Emitter<LoginState> emit,
   ) async {
+    if (state is LoginLoading || state is LoginSuccess) return;
+    final attempt = ++_attempt;
     emit(const LoginLoading(message: 'Opening secure login...'));
 
     try {
@@ -55,12 +58,13 @@ class LoginBloc extends Bloc<LoginEvent, LoginState> {
         emailHint: event.emailHint,
       );
 
-      if (!launched) {
+      if (!launched && attempt == _attempt && !emit.isDone) {
         emit(const LoginFailure(
           'Could not open secure login. Please check that a browser is installed and try again.',
         ));
       }
     } catch (e) {
+      if (attempt != _attempt || emit.isDone) return;
       debugPrint('OAuth: Error starting authorization flow: $e');
       emit(LoginFailure(e.toString().replaceAll('Exception: ', '')));
     }
@@ -82,6 +86,7 @@ class LoginBloc extends Bloc<LoginEvent, LoginState> {
     LoginOAuthCallbackReceived event,
     Emitter<LoginState> emit,
   ) async {
+    final attempt = _attempt;
     emit(const LoginLoading(message: 'Completing authentication...'));
 
     final user = event.user;
@@ -112,7 +117,7 @@ class LoginBloc extends Bloc<LoginEvent, LoginState> {
       debugPrint('Error initializing FCM on login: $e');
     }
 
-    emit(LoginSuccess(user));
+    if (attempt == _attempt && !emit.isDone) emit(LoginSuccess(user));
   }
 
   void _onLoginOAuthFailed(
@@ -122,15 +127,16 @@ class LoginBloc extends Bloc<LoginEvent, LoginState> {
     emit(LoginFailure(event.message));
   }
 
-  void _onLoginOAuthCancelled(
+  Future<void> _onLoginOAuthCancelled(
     LoginOAuthCancelled event,
     Emitter<LoginState> emit,
-  ) {
+  ) async {
+    final attempt = ++_attempt;
     try {
       final service = oauthService ?? (sl.isRegistered<OAuthService>() ? sl<OAuthService>() : null);
-      service?.closeInAppLogin();
+      await service?.closeInAppLogin();
     } catch (_) {}
-    emit(LoginInitial());
+    if (attempt == _attempt && !emit.isDone) emit(LoginInitial());
   }
 
   @override

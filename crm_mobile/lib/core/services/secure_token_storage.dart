@@ -205,7 +205,8 @@ class SecureTokenStorage {
     await _sharedPreferences.remove(_keyPendingState);
   }
 
-  /// Clears all tokens securely on logout or session expiration.
+  /// Clears session tokens. Pending authorization is owned by OAuthService and
+  /// must survive late session-expiration responses from the previous session.
   Future<void> clearTokens() async {
     try {
       await Future.wait([
@@ -213,8 +214,6 @@ class SecureTokenStorage {
         _storage.delete(key: _keyRefreshToken),
         _storage.delete(key: _keyTokenType),
         _storage.delete(key: _keyTokenExpiresAt),
-        _storage.delete(key: _keyPendingVerifier),
-        _storage.delete(key: _keyPendingState),
       ]);
     } catch (_) {}
     await _sharedPreferences.remove('token');
@@ -222,8 +221,6 @@ class SecureTokenStorage {
     await _sharedPreferences.remove(_keyRefreshToken);
     await _sharedPreferences.remove(_keyTokenType);
     await _sharedPreferences.remove(_keyTokenExpiresAt);
-    await _sharedPreferences.remove(_keyPendingVerifier);
-    await _sharedPreferences.remove(_keyPendingState);
   }
 
   /// Checks if there is any stored session token.

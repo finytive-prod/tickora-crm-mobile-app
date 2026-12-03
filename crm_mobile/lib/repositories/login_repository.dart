@@ -291,14 +291,13 @@ class LoginRepositoryImpl implements LoginRepository {
   Future<Either<Failure, void>> logout({String? fcmToken}) async {
     try {
       final service = oauthService ?? (sl.isRegistered<OAuthService>() ? sl<OAuthService>() : null);
-      if (service != null) {
-        await service.logout();
-      }
 
       final logoutUrl = '${ApiUrl.identityService}/auth/logout';
       String? token = fcmToken;
       if (token == null || token.isEmpty) {
-        token = await FcmService.instance.getToken();
+        try {
+          token = await FcmService.instance.getToken().timeout(const Duration(seconds: 5));
+        } catch (_) {}
       }
 
       try {
@@ -308,14 +307,21 @@ class LoginRepositoryImpl implements LoginRepository {
         );
       } catch (_) {}
 
-      // Clear tokens and cached privileges
-      if (secureTokenStorage != null) {
+      // Revoke the platform session after the authenticated product logout.
+      // OAuthService owns token cleanup, so a second cleanup cannot erase a new login.
+      if (service != null) {
+        await service.logout();
+      } else if (secureTokenStorage != null) {
         await secureTokenStorage!.clearTokens();
       } else if (sl.isRegistered<SecureTokenStorage>()) {
         await sl<SecureTokenStorage>().clearTokens();
       }
-      await sharedPreferences.remove('token');
-      await sharedPreferences.remove('cached_privileges');
+      if (service == null) {
+        final storage = secureTokenStorage ?? (sl.isRegistered<SecureTokenStorage>() ? sl<SecureTokenStorage>() : null);
+        await storage?.clearPendingPkce();
+        await sharedPreferences.remove('token');
+        await sharedPreferences.remove('cached_privileges');
+      }
 
       return const Right(null);
     } catch (e) {
