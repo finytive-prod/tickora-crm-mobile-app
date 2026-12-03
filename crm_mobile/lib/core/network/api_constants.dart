@@ -105,23 +105,23 @@ class ApiUrl {
   static String get oauthClientId {
     try {
       if (dotenv.isInitialized) {
-        return dotenv.env['OAUTH_CLIENT_ID'] ?? 'tickora-launcher-web';
+        return dotenv.env['OAUTH_CLIENT_ID'] ?? 'tickora-crm-mobile';
       }
     } catch (_) {}
-    return 'tickora-launcher-web';
+    return 'tickora-crm-mobile';
   }
 
   static String get mobileRedirectUri {
     try {
       if (dotenv.isInitialized) {
-        return dotenv.env['OAUTH_REDIRECT_URI'] ?? '$serverOrigin/callback';
+        return dotenv.env['OAUTH_REDIRECT_URI'] ?? 'com.tickora.crm://oauth/callback';
       }
     } catch (_) {}
-    return '$serverOrigin/callback';
+    return 'com.tickora.crm://oauth/callback';
   }
 
   static String get platformLoginUrl => '$serverOrigin/api/v1/auth/login';
-  static String get oauthAuthorizeUrl => '$serverOrigin/login';
+  static String get oauthAuthorizeUrl => '$serverOrigin/oauth2/authorize';
   static String get oauthTokenUrl => '$serverOrigin/oauth2/token';
   static String get platformMeUrl => '$serverOrigin/api/v1/platform/me';
   static String get platformProductsAccessUrl => '$serverOrigin/api/v1/platform/products/access';

@@ -3,7 +3,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:crm_mobile/blocs/login_bloc.dart';
 import 'package:crm_mobile/blocs/login_event.dart';
 import 'package:crm_mobile/blocs/login_state.dart';
-import 'package:crm_mobile/core/network/api_constants.dart';
 import 'package:crm_mobile/core/services/oauth_service.dart';
 import 'package:crm_mobile/core/services/secure_token_storage.dart';
 import 'package:crm_mobile/models/oauth_token_response.dart';
@@ -11,8 +10,17 @@ import 'package:crm_mobile/models/user.dart';
 import 'package:crm_mobile/repositories/login_repository.dart';
 import 'package:crm_mobile/usecases/login_usecase.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:app_links/app_links.dart';
 
 class _FakeLoginRepository extends Fake implements LoginRepository {}
+
+class _NoInitialLinks extends Fake implements AppLinks {
+  @override
+  Stream<Uri> get uriLinkStream => const Stream.empty();
+  @override
+  Future<Uri?> getInitialLink() async => null;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -22,33 +30,47 @@ void main() {
   late OAuthService oauthService;
 
   setUp(() async {
+    dotenv.loadFromString(
+      envString:
+          'BASE_URL=https://qa.69-46-84-35.sslip.io/\n'
+          'OAUTH_CLIENT_ID=tickora-crm-mobile\n'
+          'OAUTH_REDIRECT_URI=com.tickora.crm://oauth/callback\n',
+    );
     SharedPreferences.setMockInitialValues({});
     sharedPreferences = await SharedPreferences.getInstance();
     FlutterSecureStorage.setMockInitialValues({});
-    secureTokenStorage = SecureTokenStorage(sharedPreferences: sharedPreferences);
+    secureTokenStorage = SecureTokenStorage(
+      sharedPreferences: sharedPreferences,
+    );
     oauthService = OAuthService(
       tokenStorage: secureTokenStorage,
       sharedPreferences: sharedPreferences,
+      appLinks: _NoInitialLinks(),
+      browserLauncher: (_) async => true,
     );
   });
+  tearDown(() => oauthService.dispose());
 
   group('OAuth 2.0 PKCE Cryptographic Tests', () {
-    test('code_verifier generates between 43 and 128 characters using unreserved set', () {
-      final verifier = oauthService.generateCodeVerifier();
+    test(
+      'code_verifier generates between 43 and 128 characters using unreserved set',
+      () {
+        final verifier = oauthService.generateCodeVerifier();
 
-      expect(verifier.length, greaterThanOrEqualTo(43));
-      expect(verifier.length, lessThanOrEqualTo(128));
-      expect(verifier.length, equals(64));
+        expect(verifier.length, greaterThanOrEqualTo(43));
+        expect(verifier.length, lessThanOrEqualTo(128));
+        expect(verifier.length, equals(64));
 
-      // RFC 7636 unreserved characters: [A-Z], [a-z], [0-9], "-", ".", "_", "~"
-      final unreservedPattern = RegExp(r'^[A-Za-z0-9\-\._~]+$');
-      expect(unreservedPattern.hasMatch(verifier), isTrue);
-    });
+        // RFC 7636 unreserved characters: [A-Z], [a-z], [0-9], "-", ".", "_", "~"
+        final unreservedPattern = RegExp(r'^[A-Za-z0-9\-\._~]+$');
+        expect(unreservedPattern.hasMatch(verifier), isTrue);
+      },
+    );
 
     test('code_challenge matches RFC 7636 Appendix B test vector', () {
       // Official RFC 7636 Appendix B test vector:
       const rfcVerifier = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
-      const expectedChallenge = 'E9Melhoa2OwvFrGMTJguCH5rtG6j30-WiUI2t82_PmQ';
+      const expectedChallenge = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
 
       final challenge = oauthService.generateCodeChallenge(rfcVerifier);
 
@@ -67,26 +89,32 @@ void main() {
       expect(state1.contains('='), isFalse);
     });
 
-    test('buildAuthorizationUrl constructs valid OAuth URL with all required query parameters', () {
-      const challenge = 'E9Melhoa2OwvFrGMTJguCH5rtG6j30-WiUI2t82_PmQ';
-      const state = 'xyzState123';
+    test(
+      'buildAuthorizationUrl constructs valid OAuth URL with all required query parameters',
+      () {
+        const challenge = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
+        const state = 'xyzState123';
 
-      final uri = oauthService.buildAuthorizationUrl(
-        codeChallenge: challenge,
-        state: state,
-        emailHint: 'test@example.com',
-      );
+        final uri = oauthService.buildAuthorizationUrl(
+          codeChallenge: challenge,
+          state: state,
+          emailHint: 'test@example.com',
+        );
 
-      expect(uri.host, equals('qa.69-46-84-35.sslip.io'));
-      expect(uri.path, equals('/login'));
-      expect(uri.queryParameters['client_id'], equals('tickora-launcher-web'));
-      expect(uri.queryParameters['redirect_uri'], equals('https://qa.69-46-84-35.sslip.io/callback'));
-      expect(uri.queryParameters['response_type'], equals('code'));
-      expect(uri.queryParameters['code_challenge'], equals(challenge));
-      expect(uri.queryParameters['code_challenge_method'], equals('S256'));
-      expect(uri.queryParameters['state'], equals(state));
-      expect(uri.queryParameters['login_hint'], equals('test@example.com'));
-    });
+        expect(uri.host, equals('qa.69-46-84-35.sslip.io'));
+        expect(uri.path, equals('/oauth2/authorize'));
+        expect(uri.queryParameters['client_id'], equals('tickora-crm-mobile'));
+        expect(
+          uri.queryParameters['redirect_uri'],
+          equals('com.tickora.crm://oauth/callback'),
+        );
+        expect(uri.queryParameters['response_type'], equals('code'));
+        expect(uri.queryParameters['code_challenge'], equals(challenge));
+        expect(uri.queryParameters['code_challenge_method'], equals('S256'));
+        expect(uri.queryParameters['state'], equals(state));
+        expect(uri.queryParameters['login_hint'], equals('test@example.com'));
+      },
+    );
   });
 
   group('OAuthTokenResponse Model Parsing', () {
@@ -146,7 +174,10 @@ void main() {
         state: 'state123',
       );
 
-      expect(await secureTokenStorage.getPendingVerifier(), equals('verifier123'));
+      expect(
+        await secureTokenStorage.getPendingVerifier(),
+        equals('verifier123'),
+      );
       expect(await secureTokenStorage.getPendingState(), equals('state123'));
 
       await secureTokenStorage.clearPendingPkce();
@@ -172,59 +203,66 @@ void main() {
   });
 
   group('LoginBloc OAuth 2.0 PKCE Flow', () {
-    test('LoginButtonPressed triggers OAuth PKCE flow and emits loading', () async {
-      final repo = _FakeLoginRepository();
-      final bloc = LoginBloc(
-        loginUseCase: LoginUseCase(repo),
-        oauthService: oauthService,
-      );
+    test(
+      'LoginButtonPressed triggers OAuth PKCE flow and emits loading',
+      () async {
+        final repo = _FakeLoginRepository();
+        final bloc = LoginBloc(
+          loginUseCase: LoginUseCase(repo),
+          oauthService: oauthService,
+        );
 
-      final states = <LoginState>[];
-      final sub = bloc.stream.listen(states.add);
+        final states = <LoginState>[];
+        final sub = bloc.stream.listen(states.add);
 
-      bloc.add(const LoginButtonPressed(email: 'user@example.com'));
+        bloc.add(const LoginButtonPressed(email: 'user@example.com'));
 
-      await Future.delayed(const Duration(milliseconds: 50));
+        await Future.delayed(const Duration(milliseconds: 50));
 
-      expect(states.isNotEmpty, isTrue);
-      expect(states.first, isA<LoginLoading>());
+        expect(states.isNotEmpty, isTrue);
+        expect(states.first, isA<LoginLoading>());
 
-      await sub.cancel();
-      await bloc.close();
-    });
+        await sub.cancel();
+        await bloc.close();
+      },
+    );
 
-    test('LoginOAuthCallbackReceived emits LoginSuccess with authenticated user', () async {
-      final repo = _FakeLoginRepository();
-      final bloc = LoginBloc(
-        loginUseCase: LoginUseCase(repo),
-        oauthService: oauthService,
-      );
+    test(
+      'LoginOAuthCallbackReceived emits LoginSuccess with authenticated user',
+      () async {
+        final repo = _FakeLoginRepository();
+        final bloc = LoginBloc(
+          loginUseCase: LoginUseCase(repo),
+          oauthService: oauthService,
+        );
 
-      const user = User(
-        accessToken: 'acc_token_abc',
-        expiresIn: 3600,
-        tokenType: 'Bearer',
-        userId: 'user-001',
-        userName: 'Test User',
-        role: 'ADMIN',
-        privileges: ['LEAD_VIEW', 'LEAD_CREATE'],
-      );
+        const user = User(
+          accessToken: 'acc_token_abc',
+          expiresIn: 3600,
+          tokenType: 'Bearer',
+          userId: 'user-001',
+          userName: 'Test User',
+          role: 'ADMIN',
+          privileges: ['LEAD_VIEW', 'LEAD_CREATE'],
+        );
 
-      final states = <LoginState>[];
-      final sub = bloc.stream.listen(states.add);
+        final states = <LoginState>[];
+        final sub = bloc.stream.listen(states.add);
 
-      bloc.add(const LoginOAuthCallbackReceived(user));
+        bloc.add(const LoginOAuthCallbackReceived(user));
 
-      await Future.delayed(const Duration(milliseconds: 50));
+        await Future.delayed(const Duration(milliseconds: 50));
 
-      expect(states.any((s) => s is LoginSuccess), isTrue);
-      final successState = states.firstWhere((s) => s is LoginSuccess) as LoginSuccess;
-      expect(successState.user.userName, equals('Test User'));
-      expect(successState.user.userId, equals('user-001'));
+        expect(states.any((s) => s is LoginSuccess), isTrue);
+        final successState =
+            states.firstWhere((s) => s is LoginSuccess) as LoginSuccess;
+        expect(successState.user.userName, equals('Test User'));
+        expect(successState.user.userId, equals('user-001'));
 
-      await sub.cancel();
-      await bloc.close();
-    });
+        await sub.cancel();
+        await bloc.close();
+      },
+    );
 
     test('LoginOAuthFailed emits LoginFailure with error message', () async {
       final repo = _FakeLoginRepository();
@@ -236,12 +274,15 @@ void main() {
       final states = <LoginState>[];
       final sub = bloc.stream.listen(states.add);
 
-      bloc.add(const LoginOAuthFailed('User cancelled authentication in browser'));
+      bloc.add(
+        const LoginOAuthFailed('User cancelled authentication in browser'),
+      );
 
       await Future.delayed(const Duration(milliseconds: 50));
 
       expect(states.any((s) => s is LoginFailure), isTrue);
-      final failureState = states.firstWhere((s) => s is LoginFailure) as LoginFailure;
+      final failureState =
+          states.firstWhere((s) => s is LoginFailure) as LoginFailure;
       expect(failureState.message, contains('User cancelled'));
 
       await sub.cancel();

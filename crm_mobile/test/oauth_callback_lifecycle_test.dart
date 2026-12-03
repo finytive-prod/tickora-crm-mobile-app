@@ -25,6 +25,7 @@ class CallbackService extends OAuthService {
         tokenStorage: storage,
         sharedPreferences: prefs,
         appLinks: TestLinks(),
+        preferSystemBrowser: false,
       );
   int exchanges = 0;
   String expectedVerifier = 'test-verifier';

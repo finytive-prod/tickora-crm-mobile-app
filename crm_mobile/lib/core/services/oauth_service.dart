@@ -4,8 +4,8 @@ import 'dart:math';
 import 'package:app_links/app_links.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:crm_mobile/core/network/api_constants.dart';
@@ -17,11 +17,19 @@ import 'package:crm_mobile/injection/injection.dart';
 import 'package:crm_mobile/models/oauth_token_response.dart';
 import 'package:crm_mobile/models/user.dart';
 
-class OAuthService {
+class OAuthService with WidgetsBindingObserver {
   final SecureTokenStorage _tokenStorage;
   final SharedPreferences _sharedPreferences;
   final Dio _dio;
   final AppLinks _appLinks;
+  final Duration _authorizationTimeout;
+  final Future<bool> Function(Uri)? _browserLauncher;
+  final bool _preferSystemBrowser;
+  final Duration _browserReturnGrace;
+  Timer? _authorizationTimer;
+  Timer? _browserReturnTimer;
+  bool _externalBrowserStarted = false;
+  bool _browserWasBackgrounded = false;
 
   StreamSubscription<Uri>? _linkSubscription;
   Completer<String?>? _inFlightRefresh;
@@ -39,12 +47,17 @@ class OAuthService {
       StreamController<OAuthCallbackResult>.broadcast();
 
   Stream<OAuthCallbackResult> get callbackStream => _callbackStreamController.stream;
+  int get sessionGeneration => _sessionGeneration;
 
   OAuthService({
     required SecureTokenStorage tokenStorage,
     required SharedPreferences sharedPreferences,
     Dio? dio,
     AppLinks? appLinks,
+    Duration authorizationTimeout = const Duration(minutes: 5),
+    Future<bool> Function(Uri)? browserLauncher,
+    bool preferSystemBrowser = true,
+    Duration browserReturnGrace = const Duration(seconds: 2),
   })  : _tokenStorage = tokenStorage,
         _sharedPreferences = sharedPreferences,
         _dio = dio ??
@@ -55,8 +68,31 @@ class OAuthService {
                 sendTimeout: const Duration(milliseconds: ApiConstants.sendTimeout),
               ),
             ),
-        _appLinks = appLinks ?? AppLinks() {
+        _appLinks = appLinks ?? AppLinks(),
+        _authorizationTimeout = authorizationTimeout,
+        _browserLauncher = browserLauncher,
+        _preferSystemBrowser = preferSystemBrowser,
+        _browserReturnGrace = browserReturnGrace {
+    WidgetsBinding.instance.addObserver(this);
     _initializeDeepLinkListener();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!_externalBrowserStarted || !_authorizationFlowActive || _isExchangingCode) return;
+    if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
+      _browserWasBackgrounded = true;
+    } else if (state == AppLifecycleState.resumed && _browserWasBackgrounded) {
+      final generation = _authorizationGeneration;
+      _browserReturnTimer?.cancel();
+      _browserReturnTimer = Timer(_browserReturnGrace, () async {
+        if (generation != _authorizationGeneration || _isExchangingCode || !_authorizationFlowActive) return;
+        await cancelAuthorizationFlow();
+        if (_authorizationGeneration == generation + 1 && !_callbackStreamController.isClosed) {
+          _callbackStreamController.add(OAuthCallbackResult.cancelled());
+        }
+      });
+    }
   }
 
   void _initializeDeepLinkListener() {
@@ -589,11 +625,24 @@ class OAuthService {
     if (_authorizationFlowActive || _isExchangingCode || _preparation != null) return true;
     _sessionGeneration++;
     _authorizationFlowActive = true;
+    _externalBrowserStarted = false;
+    _browserWasBackgrounded = false;
     final generation = ++_authorizationGeneration;
+    _authorizationTimer?.cancel();
+    _authorizationTimer = Timer(_authorizationTimeout, () async {
+      if (generation != _authorizationGeneration) return;
+      await cancelAuthorizationFlow();
+      if (_authorizationGeneration == generation + 1 && !_callbackStreamController.isClosed) {
+        _callbackStreamController.add(OAuthCallbackResult.failure(
+          'Sign-in timed out. Please check your connection and try again.',
+        ));
+      }
+    });
     try {
       final launched = await _startAuthorizationFlow(emailHint, generation);
+      if (generation != _authorizationGeneration) return true;
       if (!launched && generation == _authorizationGeneration) {
-        _authorizationFlowActive = false;
+        await cancelAuthorizationFlow();
       }
       return launched;
     } catch (_) {
@@ -626,6 +675,8 @@ class OAuthService {
     if (generation != _authorizationGeneration) return true;
     debugPrint('OAuth: Opening secure login');
 
+    if (_preferSystemBrowser) return _launchSystemBrowser(authUrl);
+
     // 1. First priority: Native In-App WebView Dialog (100% inside app, reliable URL interception)
     try {
       final callbackUrl = await _platformChannel.invokeMethod<String>(
@@ -646,7 +697,10 @@ class OAuthService {
       } else {
         debugPrint('OAuth: In-app login cancelled or closed by user');
         await cancelAuthorizationFlow();
-        return false;
+        if (_authorizationGeneration == generation + 1 && !_callbackStreamController.isClosed) {
+          _callbackStreamController.add(OAuthCallbackResult.cancelled());
+        }
+        return true;
       }
     } on MissingPluginException {
       debugPrint('OAuth: Native in-app WebView method channel not available on this platform, falling back to url_launcher');
@@ -655,48 +709,30 @@ class OAuthService {
     }
 
     if (generation != _authorizationGeneration) return true;
-    // 2. Fallback: Launch inside the app using inAppBrowserView / inAppWebView
+    return _launchSystemBrowser(authUrl);
+  }
+
+  Future<bool> _launchSystemBrowser(Uri authUrl) async {
+    _externalBrowserStarted = true;
+    if (_browserLauncher != null) return _browserLauncher(authUrl);
     bool launched = false;
     try {
       launched = await launchUrl(
         authUrl,
         mode: LaunchMode.inAppBrowserView,
-        webViewConfiguration: const WebViewConfiguration(
-          enableJavaScript: true,
-          enableDomStorage: true,
-        ),
       );
     } catch (e) {
-      debugPrint('OAuth: inAppBrowserView failed: $e, falling back to inAppWebView');
+      debugPrint('OAuth: Browser tab unavailable; trying the system browser.');
     }
 
     if (!launched) {
       try {
         launched = await launchUrl(
           authUrl,
-          mode: LaunchMode.inAppWebView,
-          webViewConfiguration: const WebViewConfiguration(
-            enableJavaScript: true,
-            enableDomStorage: true,
-          ),
+          mode: LaunchMode.externalApplication,
         );
       } catch (e) {
-        debugPrint('OAuth: inAppWebView failed: $e, falling back to platformDefault');
-      }
-    }
-
-    if (!launched) {
-      try {
-        launched = await launchUrl(
-          authUrl,
-          mode: LaunchMode.platformDefault,
-          webViewConfiguration: const WebViewConfiguration(
-            enableJavaScript: true,
-            enableDomStorage: true,
-          ),
-        );
-      } catch (e) {
-        debugPrint('OAuth: platformDefault failed: $e');
+        debugPrint('OAuth: System browser could not be opened.');
       }
     }
 
@@ -715,6 +751,9 @@ class OAuthService {
     if (previous != null) return previous.future;
     final closing = Completer<void>();
     _closing = closing;
+    _authorizationTimer?.cancel();
+    _browserReturnTimer?.cancel();
+    _externalBrowserStarted = false;
     _authorizationGeneration++;
     _authorizationFlowActive = false;
     try {
@@ -722,10 +761,11 @@ class OAuthService {
       if (preparation != null) await preparation.future;
       await _tokenStorage.clearPendingPkce();
       try {
-        await _platformChannel.invokeMethod('closeOAuthWebView');
+        await _platformChannel.invokeMethod('closeOAuthWebView')
+            .timeout(const Duration(seconds: 3));
       } catch (_) {}
       try {
-        await closeInAppWebView();
+        await closeInAppWebView().timeout(const Duration(seconds: 3));
       } catch (_) {}
     } finally {
       closing.complete();
@@ -779,12 +819,18 @@ class OAuthService {
     _processedCodes.add(fingerprint);
     if (_processedCodes.length > 64) _processedCodes.remove(_processedCodes.first);
     _isExchangingCode = true;
+    _authorizationTimer?.cancel();
+    _browserReturnTimer?.cancel();
+    _externalBrowserStarted = false;
     _callbackClaimedGeneration = generation;
     OAuthCallbackResult result;
     try {
       // Closing the native dialog can deliver the same callback a second time.
-      try { await _platformChannel.invokeMethod('closeOAuthWebView'); } catch (_) {}
-      try { await closeInAppWebView(); } catch (_) {}
+      try {
+        await _platformChannel.invokeMethod('closeOAuthWebView')
+            .timeout(const Duration(seconds: 3));
+      } catch (_) {}
+      try { await closeInAppWebView().timeout(const Duration(seconds: 3)); } catch (_) {}
       if (generation != _authorizationGeneration) return;
       if (error != null && error.isNotEmpty) {
         throw ApiException(message: 'Sign in was not completed. Please try again.');
@@ -1133,6 +1179,9 @@ class OAuthService {
   }
 
   void dispose() {
+    _authorizationTimer?.cancel();
+    _browserReturnTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     _linkSubscription?.cancel();
     _callbackStreamController.close();
   }
@@ -1140,11 +1189,13 @@ class OAuthService {
 
 class OAuthCallbackResult {
   final bool isSuccess;
+  final bool isCancelled;
   final User? user;
   final String? errorMessage;
 
   const OAuthCallbackResult._({
     required this.isSuccess,
+    this.isCancelled = false,
     this.user,
     this.errorMessage,
   });
@@ -1154,4 +1205,6 @@ class OAuthCallbackResult {
 
   factory OAuthCallbackResult.failure(String message) =>
       OAuthCallbackResult._(isSuccess: false, errorMessage: message);
+  factory OAuthCallbackResult.cancelled() =>
+      const OAuthCallbackResult._(isSuccess: false, isCancelled: true);
 }

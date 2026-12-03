@@ -12,6 +12,8 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.net.Uri
 import android.util.Log
 import android.view.Gravity
@@ -22,6 +24,9 @@ import android.view.Window
 import android.view.animation.LinearInterpolator
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceError
+import android.webkit.WebResourceResponse
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -31,22 +36,42 @@ import android.widget.ProgressBar
 object OAuthWebViewManager {
     private const val TAG = "OAuthWebViewManager"
     private var activeDialog: Dialog? = null
+    private var activeActivity: Activity? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private const val PAGE_TIMEOUT_MS = 45_000L
 
     @SuppressLint("SetJavaScriptEnabled")
     fun open(
         activity: Activity,
         url: String,
         redirectUri: String,
-        onComplete: (callbackUrl: String?) -> Unit
+        onComplete: (callbackUrl: String?) -> Unit,
+        onFailure: (code: String) -> Unit
     ) {
         activity.runOnUiThread {
+            var resultDelivered = false
+            fun complete(value: String?) {
+                if (resultDelivered) return
+                resultDelivered = true
+                onComplete(value)
+            }
+            fun failure(code: String) {
+                if (resultDelivered) return
+                resultDelivered = true
+                onFailure(code)
+            }
             try {
+                if (activity.isFinishing || activity.isDestroyed) {
+                    failure("AUTH_ACTIVITY_UNAVAILABLE")
+                    return@runOnUiThread
+                }
                 activeDialog?.dismiss()
                 activeDialog = null
 
                 val dialog = Dialog(activity, android.R.style.Theme_DeviceDefault_Light_NoActionBar_Fullscreen)
                 dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
                 activeDialog = dialog
+                activeActivity = activity
 
                 // Root fullscreen container
                 val rootLayout = FrameLayout(activity).apply {
@@ -143,6 +168,19 @@ object OAuthWebViewManager {
                 }
 
                 var hasIntercepted = false
+                var pageTimeout: Runnable? = null
+
+                fun failPage(code: String) {
+                    if (hasIntercepted) return
+                    hasIntercepted = true
+                    pageTimeout?.let { handler.removeCallbacks(it) }
+                    try {
+                        dialog.dismiss()
+                    } finally {
+                        failure(code)
+                    }
+                }
+                pageTimeout = Runnable { failPage("AUTH_PAGE_TIMEOUT") }
 
                 webView.webViewClient = object : WebViewClient() {
                     private fun checkUrl(checkUrl: String?): Boolean {
@@ -160,7 +198,7 @@ object OAuthWebViewManager {
                             Log.d(TAG, "OAuth callback received")
                             showLoader()
                             dialog.dismiss()
-                            onComplete(cleanCheck)
+                            complete(cleanCheck)
                             return true
                         }
                         return false
@@ -180,13 +218,35 @@ object OAuthWebViewManager {
 
                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                         super.onPageStarted(view, url, favicon)
-                        checkUrl(url)
+                        if (checkUrl(url) || hasIntercepted) return
+                        pageTimeout?.let {
+                            handler.removeCallbacks(it)
+                            handler.postDelayed(it, PAGE_TIMEOUT_MS)
+                        }
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
-                        checkUrl(url)
+                        if (checkUrl(url) || hasIntercepted) return
+                        pageTimeout?.let { handler.removeCallbacks(it) }
                         hideLoader()
+                    }
+
+                    override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                        super.onReceivedError(view, request, error)
+                        if (request?.isForMainFrame == true) failPage("AUTH_PAGE_LOAD_FAILED")
+                    }
+
+                    override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, response: WebResourceResponse?) {
+                        super.onReceivedHttpError(view, request, response)
+                        if (request?.isForMainFrame == true && (response?.statusCode ?: 0) >= 400) {
+                            failPage("AUTH_PAGE_HTTP_ERROR")
+                        }
+                    }
+
+                    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                        failPage("AUTH_RENDERER_UNAVAILABLE")
+                        return true
                     }
 
                     override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
@@ -212,27 +272,37 @@ object OAuthWebViewManager {
                 }
 
                 dialog.setOnDismissListener {
-                    if (activeDialog === dialog) activeDialog = null
+                    pageTimeout?.let { handler.removeCallbacks(it) }
+                    loaderView.stop()
+                    if (activeDialog === dialog) {
+                        activeDialog = null
+                        activeActivity = null
+                    }
                     if (!hasIntercepted) {
                         hasIntercepted = true
-                        onComplete(null)
+                        complete(null)
                     }
-                    webView.stopLoading()
-                    webView.destroy()
+                    try { webView.stopLoading() } catch (_: Exception) {}
+                    (webView.parent as? ViewGroup)?.removeView(webView)
+                    try { webView.destroy() } catch (_: Exception) {}
                 }
 
                 dialog.show()
+                pageTimeout?.let { handler.postDelayed(it, PAGE_TIMEOUT_MS) }
                 webView.loadUrl(url)
             } catch (e: Exception) {
-                Log.e(TAG, "Error opening OAuth WebView Dialog", e)
-                onComplete(null)
+                Log.e(TAG, "Cannot open OAuth WebView (${e.javaClass.simpleName})")
+                failure("AUTH_BROWSER_UNAVAILABLE")
+                if (activeActivity === activity) dismiss(activity)
             }
         }
     }
 
-    fun dismiss() {
+    fun dismiss(activity: Activity? = null) {
+        if (activity != null && activeActivity !== activity) return
         activeDialog?.dismiss()
         activeDialog = null
+        activeActivity = null
     }
 
     private fun dpToPx(activity: Activity, dp: Int): Int {

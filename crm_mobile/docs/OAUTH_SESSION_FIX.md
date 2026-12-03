@@ -1,5 +1,50 @@
 # Mobile OAuth callback and session recovery
 
+## Release 1.3.1+32
+
+The mobile request interceptor used to set `X-Tenant-ID` and then remove
+`x-tenant-id`. Dio treats those names as the same header, so this removed the
+tenant from authenticated requests. Normalize before setting the header. The
+current access token supplies the tenant before cached preferences.
+
+A late 401 for a previous access token now retries with the already renewed
+token. It does not rotate the refresh token again. Responses from an older
+login cannot clear a newer session. Temporary renewal failures preserve stored
+credentials and report a retryable connection error.
+
+Sign-in now opens a system browser tab, falling back to the external browser,
+using `/oauth2/authorize`, the dedicated `tickora-crm-mobile` public PKCE client,
+and `com.tickora.crm://oauth/callback`. Android and iOS already register this
+scheme. The previous HTTPS web callback was not a verified Android App Link.
+Returning without a callback restores the sign-in button after a short grace
+period; an abandoned attempt also times out. Callback state validation and S256
+PKCE remain required. The legacy native WebView path also handles page errors,
+renderer failures, page-load timeouts, and activity destruction.
+
+Register the mobile client on QA **before distributing the new app**. From the
+updated `tickora-team` checkout on the server:
+
+```sh
+cd ~/tickora-team-qa
+git pull --ff-only origin main
+sudo python3 Tickora-Platform-Architecture/deployment/production/native/register-crm-mobile-oauth.py
+sudo python3 Tickora-Platform-Architecture/deployment/production/native/register-crm-mobile-oauth.py --apply
+```
+
+The script adds the exact mobile callback with a small registration backup; it
+does not restart services. Future authorization-service deployments bootstrap
+the same client. Existing browser clients continue to work.
+
+Build `crm_mobile/` from the mobile repository's `working_feature` branch with
+the existing release signing configuration (`android/key.properties` and its
+keystore). Run `flutter pub get`, `flutter test`, then
+`flutter build apk --release`. Install the properly signed update over the
+existing app. A debug-signed APK is for engineering verification only.
+
+On affected phones verify browser sign-in, cancel/back then sign-in, background
+and resume during sign-in, Calls Report, and a request after access-token renewal.
+Do not extend access-token lifetimes to hide refresh failures.
+
 The login callback previously validated stored state before deduplication. A
 callback delivered again after successful login encountered cleared state and
 emitted `Invalid or expired login session state`, potentially replacing the
