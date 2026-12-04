@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:app_links/app_links.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -24,6 +25,7 @@ class SuccessfulBrowserOAuth extends OAuthService {
         tokenStorage: storage,
         sharedPreferences: prefs,
         appLinks: BrowserLinks(),
+        preferSystemBrowser: true,
         browserLauncher: (_) async => true,
         browserReturnGrace: const Duration(milliseconds: 30),
       );
@@ -63,7 +65,7 @@ void main() {
   });
 
   test(
-    'default sign-in opens a browser tab with the native app callback',
+    'explicit browser sign-in uses PKCE with the native app callback',
     () async {
       Uri? opened;
       var nativeOpens = 0;
@@ -76,6 +78,7 @@ void main() {
         tokenStorage: storage,
         sharedPreferences: prefs,
         appLinks: BrowserLinks(),
+        preferSystemBrowser: true,
         browserLauncher: (uri) async {
           opened = uri;
           return true;
@@ -103,6 +106,7 @@ void main() {
         tokenStorage: storage,
         sharedPreferences: prefs,
         appLinks: BrowserLinks(),
+        preferSystemBrowser: true,
         browserLauncher: (_) async => true,
         browserReturnGrace: const Duration(milliseconds: 20),
       );
@@ -116,6 +120,28 @@ void main() {
       await service!.cancelAuthorizationFlow();
     },
   );
+
+  test('Android sign-in uses the native view before any browser fallback', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final opened = Completer<void>();
+    final browser = Completer<String?>();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'openOAuthWebView') {
+            opened.complete();
+            return browser.future;
+          }
+          if (call.method == 'closeOAuthWebView' && !browser.isCompleted) browser.complete(null);
+          return true;
+        });
+    service = OAuthService(tokenStorage: storage, sharedPreferences: prefs, appLinks: BrowserLinks());
+    final flow = service!.startAuthorizationFlow();
+    await opened.future;
+    expect(await storage.getPendingVerifier(), isNotEmpty);
+    await service!.cancelAuthorizationFlow();
+    await flow;
+  });
 
   test(
     'valid callback on browser return wins over cancellation recovery',
@@ -179,8 +205,9 @@ void main() {
       var launches = 0;
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
-            if (call.method == 'openOAuthWebView')
+            if (call.method == 'openOAuthWebView') {
               throw PlatformException(code: 'AUTH_BROWSER_UNAVAILABLE');
+            }
             return true;
           });
       service = OAuthService(
@@ -211,8 +238,9 @@ void main() {
               return pending!.future;
             }
             if (call.method == 'closeOAuthWebView') {
-              if (pending != null && !pending!.isCompleted)
+              if (pending != null && !pending!.isCompleted) {
                 pending!.complete(null);
+              }
             }
             return true;
           });

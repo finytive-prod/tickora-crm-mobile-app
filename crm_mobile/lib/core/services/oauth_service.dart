@@ -5,6 +5,7 @@ import 'package:app_links/app_links.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -38,6 +39,8 @@ class OAuthService with WidgetsBindingObserver {
   bool _authorizationFlowActive = false;
   Completer<void>? _preparation;
   Completer<void>? _closing;
+  Future<void>? _logoutRequest;
+  Future<void> _sessionMutation = Future<void>.value();
   int _authorizationGeneration = 0;
   int _sessionGeneration = 0;
   int? _callbackClaimedGeneration;
@@ -56,7 +59,7 @@ class OAuthService with WidgetsBindingObserver {
     AppLinks? appLinks,
     Duration authorizationTimeout = const Duration(minutes: 5),
     Future<bool> Function(Uri)? browserLauncher,
-    bool preferSystemBrowser = true,
+    bool? preferSystemBrowser,
     Duration browserReturnGrace = const Duration(seconds: 2),
   })  : _tokenStorage = tokenStorage,
         _sharedPreferences = sharedPreferences,
@@ -71,7 +74,7 @@ class OAuthService with WidgetsBindingObserver {
         _appLinks = appLinks ?? AppLinks(),
         _authorizationTimeout = authorizationTimeout,
         _browserLauncher = browserLauncher,
-        _preferSystemBrowser = preferSystemBrowser,
+        _preferSystemBrowser = preferSystemBrowser ?? (kIsWeb || defaultTargetPlatform != TargetPlatform.android),
         _browserReturnGrace = browserReturnGrace {
     WidgetsBinding.instance.addObserver(this);
     _initializeDeepLinkListener();
@@ -433,6 +436,7 @@ class OAuthService with WidgetsBindingObserver {
     String accessToken, {
     required User fallbackUser,
   }) async {
+    final generation = _sessionGeneration;
     try {
       final response = await _dio.get(
         ApiUrl.crmPlatformSessionUrl,
@@ -495,17 +499,18 @@ class OAuthService with WidgetsBindingObserver {
         permissions.addAll(fallbackUser.privileges);
       }
 
-      // Persist non-sensitive metadata for existing CRM UI modules and call listeners
-      if (userId.isNotEmpty) await _sharedPreferences.setString('userId', userId);
-      if (userName.isNotEmpty) await _sharedPreferences.setString('userName', userName);
-      if (userEmail.isNotEmpty) await _sharedPreferences.setString('userEmail', userEmail);
-      if (userRole.isNotEmpty) await _sharedPreferences.setString('userRole', userRole);
-      if (userPhone.isNotEmpty) await _sharedPreferences.setString('userPhone', userPhone);
-      if (orgId.isNotEmpty) await _sharedPreferences.setString('organizationId', orgId);
-
-      if (permissions.isNotEmpty && sl.isRegistered<PrivilegeService>()) {
-        sl<PrivilegeService>().setPrivileges(permissions, replace: true);
-      }
+      await _serializeSessionMutation(() async {
+        if (generation != _sessionGeneration) throw ApiException(message: 'Session changed.');
+        if (userId.isNotEmpty) await _sharedPreferences.setString('userId', userId);
+        if (userName.isNotEmpty) await _sharedPreferences.setString('userName', userName);
+        if (userEmail.isNotEmpty) await _sharedPreferences.setString('userEmail', userEmail);
+        if (userRole.isNotEmpty) await _sharedPreferences.setString('userRole', userRole);
+        if (userPhone.isNotEmpty) await _sharedPreferences.setString('userPhone', userPhone);
+        if (orgId.isNotEmpty) await _sharedPreferences.setString('organizationId', orgId);
+        if (generation == _sessionGeneration && permissions.isNotEmpty && sl.isRegistered<PrivilegeService>()) {
+          sl<PrivilegeService>().setPrivileges(permissions, replace: true);
+        }
+      });
 
       return UserModel(
         accessToken: accessToken,
@@ -619,6 +624,8 @@ class OAuthService with WidgetsBindingObserver {
       MethodChannel('com.example.crm_mobile/call_recording');
 
   Future<bool> startAuthorizationFlow({String? emailHint}) async {
+    final logout = _logoutRequest;
+    if (logout != null) await logout;
     final closing = _closing;
     if (closing != null) await closing.future;
     // Repeated taps must not overwrite the verifier for the browser already open.
@@ -754,12 +761,18 @@ class OAuthService with WidgetsBindingObserver {
     _authorizationTimer?.cancel();
     _browserReturnTimer?.cancel();
     _externalBrowserStarted = false;
+    final wasExchanging = _isExchangingCode;
+    _isExchangingCode = false;
+    ++_sessionGeneration;
     _authorizationGeneration++;
     _authorizationFlowActive = false;
     try {
       final preparation = _preparation;
       if (preparation != null) await preparation.future;
       await _tokenStorage.clearPendingPkce();
+      if (wasExchanging) {
+        await _serializeSessionMutation(() => _tokenStorage.clearTokens());
+      }
       try {
         await _platformChannel.invokeMethod('closeOAuthWebView')
             .timeout(const Duration(seconds: 3));
@@ -804,6 +817,8 @@ class OAuthService with WidgetsBindingObserver {
     // Duplicate delivery after success must be ignored before reading cleared state.
     if (_processedCodes.contains(fingerprint)) return;
     final generation = _authorizationGeneration;
+    final preparation = _preparation;
+    if (preparation != null) await preparation.future;
     final state = uri.queryParameters['state'];
     final savedState = await _tokenStorage.getPendingState();
     if (generation != _authorizationGeneration) return;
@@ -859,6 +874,7 @@ class OAuthService with WidgetsBindingObserver {
     required String code,
     required String codeVerifier,
   }) async {
+    final generation = _sessionGeneration;
     final tokenUrl = ApiUrl.oauthTokenUrl;
 
     final response = await _dio.post(
@@ -892,12 +908,15 @@ class OAuthService with WidgetsBindingObserver {
       );
     }
 
-    await _tokenStorage.saveTokens(
-      accessToken: tokenResponse.accessToken,
-      refreshToken: tokenResponse.refreshToken,
-      expiresIn: tokenResponse.expiresIn,
-      tokenType: tokenResponse.tokenType,
-    );
+    await _serializeSessionMutation(() async {
+      if (generation != _sessionGeneration) throw ApiException(message: 'Sign in was cancelled.');
+      await _tokenStorage.saveTokens(
+        accessToken: tokenResponse.accessToken,
+        refreshToken: tokenResponse.refreshToken,
+        expiresIn: tokenResponse.expiresIn,
+        tokenType: tokenResponse.tokenType,
+      );
+    });
 
     // Fetch Platform user profile (gracefully fallback if endpoint structure differs)
     User platformUser;
@@ -929,6 +948,7 @@ class OAuthService with WidgetsBindingObserver {
       debugPrint('OAuth: verifyCrmProductAccess non-fatal warning: $e');
     }
 
+    if (generation != _sessionGeneration) throw ApiException(message: 'Sign in was cancelled.');
     // Initialize CRM session & privileges
     User crmUser;
     try {
@@ -941,6 +961,7 @@ class OAuthService with WidgetsBindingObserver {
       crmUser = platformUser;
     }
 
+    if (generation != _sessionGeneration) throw ApiException(message: 'Sign in was cancelled.');
     return crmUser;
   }
 
@@ -951,6 +972,7 @@ class OAuthService with WidgetsBindingObserver {
   /// Refreshes the access token using the stored refresh token.
   /// Prevents concurrent refresh requests and race conditions using an in-flight Completer.
   Future<String?> refreshToken() async {
+    if (_logoutRequest != null) return null;
     if (_inFlightRefresh != null) {
       return await _inFlightRefresh!.future;
     }
@@ -1002,12 +1024,19 @@ class OAuthService with WidgetsBindingObserver {
         flight.complete(null);
         return null;
       }
-      await _tokenStorage.saveTokens(
-        accessToken: tokenResponse.accessToken,
-        refreshToken: newRefreshToken,
-        expiresIn: tokenResponse.expiresIn,
-        tokenType: tokenResponse.tokenType,
-      );
+      await _serializeSessionMutation(() async {
+        if (generation != _sessionGeneration) return;
+        await _tokenStorage.saveTokens(
+          accessToken: tokenResponse.accessToken,
+          refreshToken: newRefreshToken,
+          expiresIn: tokenResponse.expiresIn,
+          tokenType: tokenResponse.tokenType,
+        );
+      });
+      if (generation != _sessionGeneration) {
+        flight.complete(null);
+        return null;
+      }
 
       flight.complete(tokenResponse.accessToken);
       return tokenResponse.accessToken;
@@ -1054,6 +1083,7 @@ class OAuthService with WidgetsBindingObserver {
     String accessToken, {
     OAuthTokenResponse? tokenResponse,
   }) async {
+    final generation = _sessionGeneration;
     final meUrl = ApiUrl.platformMeUrl;
 
     final response = await _dio.get(
@@ -1125,20 +1155,22 @@ class OAuthService with WidgetsBindingObserver {
             '')
         .toString();
 
-    if (userId.isNotEmpty) await _sharedPreferences.setString('userId', userId);
-    if (userName.isNotEmpty) await _sharedPreferences.setString('userName', userName);
-    if (userEmail.isNotEmpty) await _sharedPreferences.setString('userEmail', userEmail);
-    if (userRole.isNotEmpty) await _sharedPreferences.setString('userRole', userRole);
-    if (userPhone.isNotEmpty) await _sharedPreferences.setString('userPhone', userPhone);
-    if (orgId.isNotEmpty) await _sharedPreferences.setString('organizationId', orgId);
-
     final List<String> privileges = PrivilegeService.parsePrivilegeList(data);
     if (jwtClaims.isNotEmpty) {
       privileges.addAll(PrivilegeService.parsePrivilegeList(jwtClaims));
     }
-    if (privileges.isNotEmpty && sl.isRegistered<PrivilegeService>()) {
-      sl<PrivilegeService>().setPrivileges(privileges, replace: true);
-    }
+    await _serializeSessionMutation(() async {
+      if (generation != _sessionGeneration) throw ApiException(message: 'Session changed.');
+      if (userId.isNotEmpty) await _sharedPreferences.setString('userId', userId);
+      if (userName.isNotEmpty) await _sharedPreferences.setString('userName', userName);
+      if (userEmail.isNotEmpty) await _sharedPreferences.setString('userEmail', userEmail);
+      if (userRole.isNotEmpty) await _sharedPreferences.setString('userRole', userRole);
+      if (userPhone.isNotEmpty) await _sharedPreferences.setString('userPhone', userPhone);
+      if (orgId.isNotEmpty) await _sharedPreferences.setString('organizationId', orgId);
+      if (generation == _sessionGeneration && privileges.isNotEmpty && sl.isRegistered<PrivilegeService>()) {
+        sl<PrivilegeService>().setPrivileges(privileges, replace: true);
+      }
+    });
 
     return UserModel(
       accessToken: accessToken,
@@ -1151,10 +1183,25 @@ class OAuthService with WidgetsBindingObserver {
     );
   }
 
-  Future<void> logout() async {
+  Future<T> _serializeSessionMutation<T>(Future<T> Function() action) {
+    final result = _sessionMutation.then((_) => action());
+    _sessionMutation = result.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return result;
+  }
+
+  Future<void> logout() {
+    final previous = _logoutRequest;
+    if (previous != null) return previous;
     _sessionGeneration++;
+    final result = _finishLogout();
+    _logoutRequest = result.whenComplete(() => _logoutRequest = null);
+    return _logoutRequest!;
+  }
+
+  Future<void> _finishLogout() async {
     try {
       final token = await _tokenStorage.getAccessToken();
+      await cancelAuthorizationFlow();
       if (token != null && token.isNotEmpty) {
         await _dio.post(
           ApiUrl.oauthLogoutUrl,
@@ -1169,9 +1216,16 @@ class OAuthService with WidgetsBindingObserver {
     } catch (e) {
       debugPrint('OAuth: Logout API error (clearing local session anyway): $e');
     } finally {
-      await _tokenStorage.clearTokens();
-      await _sharedPreferences.remove('token');
-      await _sharedPreferences.remove('cached_privileges');
+      await _serializeSessionMutation(() async {
+        await _tokenStorage.clearTokens();
+        for (final key in const [
+          'token', 'cached_privileges', 'userId', 'userName', 'userEmail',
+          'userRole', 'userPhone', 'organizationId', 'tenantId', 'tenant_id',
+          'orgId', 'organization_id', 'org_id',
+        ]) {
+          await _sharedPreferences.remove(key);
+        }
+      });
       if (sl.isRegistered<PrivilegeService>()) {
         sl<PrivilegeService>().setPrivileges([], replace: true);
       }

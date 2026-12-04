@@ -46,6 +46,7 @@ void main() {
       tokenStorage: secureTokenStorage,
       sharedPreferences: sharedPreferences,
       appLinks: _NoInitialLinks(),
+      preferSystemBrowser: true,
       browserLauncher: (_) async => true,
     );
   });

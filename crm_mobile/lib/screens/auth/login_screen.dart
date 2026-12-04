@@ -41,13 +41,6 @@ class _LoginScreenViewState extends State<LoginScreenView> {
     NavigationService.isLoginScreenActive = true;
     NavigationService.isAppReady = false;
 
-    // Automatically trigger the in-app web login right after opening from splash screen,
-    // but not if redirected due to an explicit session expiration.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !widget.sessionExpired) {
-        context.read<LoginBloc>().add(const LoginOAuthInitiated());
-      }
-    });
   }
 
   @override
@@ -83,16 +76,6 @@ class _LoginScreenViewState extends State<LoginScreenView> {
                   (route) => false,
                 );
               }
-            } else if (state is LoginFailure) {
-              final msg = state.message;
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    msg.isNotEmpty ? msg : 'Authentication failed. Please try again.',
-                  ),
-                  backgroundColor: AppColors.primary,
-                ),
-              );
             }
           },
           builder: (context, state) {
