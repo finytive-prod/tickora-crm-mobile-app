@@ -4,6 +4,36 @@ import 'api_exception.dart';
 import '../error/failure.dart';
 
 class ErrorHandler {
+  static const String _serverUnavailableMessage =
+      'Service Unavailable (503). The server is temporarily unavailable. Please try again shortly.';
+
+  static bool isServerDownMessage(String? message) {
+    if (message == null || message.trim().isEmpty) return false;
+    final lower = message.toLowerCase();
+    return lower.contains('503') ||
+        lower.contains('502') ||
+        lower.contains('504') ||
+        lower.contains('500') ||
+        lower.contains('service unavailable') ||
+        lower.contains('bad gateway') ||
+        lower.contains('gateway timeout') ||
+        lower.contains('internal server error') ||
+        lower.contains('under maintenance') ||
+        lower.contains('temporarily unavailable') ||
+        lower.contains('platform_security_context_unavailable') ||
+        lower.contains('security_context_unavailable') ||
+        lower.contains('service_unavailable');
+  }
+
+  static bool isNetworkMessage(String? message) {
+    if (message == null || message.trim().isEmpty) return false;
+    final lower = message.toLowerCase();
+    return lower.contains('internet') ||
+        lower.contains('connection') ||
+        lower.contains('timed out') ||
+        lower.contains('timeout');
+  }
+
   static ApiException handle(dynamic error) {
     if (error is DioException) {
       return _handleDioError(error);
@@ -47,6 +77,12 @@ class ErrorHandler {
     if (rawMessage.trim().isEmpty) return 'An unexpected error occurred.';
 
     final trimmed = rawMessage.trim();
+    final upper = trimmed.toUpperCase();
+    if (upper.contains('PLATFORM_SECURITY_CONTEXT_UNAVAILABLE') ||
+        upper.contains('SECURITY_CONTEXT_UNAVAILABLE') ||
+        upper.contains('SERVICE_UNAVAILABLE')) {
+      return _serverUnavailableMessage;
+    }
 
     // 1. Extract "message": "..." from embedded JSON strings
     final messageRegex = RegExp(r'"message"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"');
@@ -54,7 +90,9 @@ class ErrorHandler {
     if (messageMatch != null && messageMatch.group(1) != null) {
       final extracted = messageMatch.group(1)!.replaceAll(r'\"', '"').trim();
       if (extracted.isNotEmpty) {
-        return extracted;
+        return extracted.toUpperCase().contains('UNAVAILABLE')
+            ? _serverUnavailableMessage
+            : extracted;
       }
     }
 
@@ -64,7 +102,27 @@ class ErrorHandler {
     if (errorMatch != null && errorMatch.group(1) != null) {
       final extracted = errorMatch.group(1)!.replaceAll(r'\"', '"').trim();
       if (extracted.isNotEmpty) {
-        return extracted;
+        return extracted.toUpperCase().contains('UNAVAILABLE')
+            ? _serverUnavailableMessage
+            : extracted;
+      }
+    }
+
+    // 2b. Convert raw JSON errorCode responses cleanly instead of displaying raw JSON
+    final codeRegex = RegExp(r'"errorCode"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"');
+    final codeMatch = codeRegex.firstMatch(trimmed);
+    if (codeMatch != null && codeMatch.group(1) != null) {
+      final code = codeMatch.group(1)!.trim();
+      final codeUpper = code.toUpperCase();
+      if (codeUpper.contains('UNAVAILABLE') ||
+          codeUpper.contains('DOWN') ||
+          codeUpper.contains('GATEWAY') ||
+          codeUpper.contains('TIMEOUT') ||
+          codeUpper.contains('INTERNAL_SERVER')) {
+        return _serverUnavailableMessage;
+      }
+      if (code.isNotEmpty) {
+        return code.replaceAll('_', ' ');
       }
     }
 
@@ -89,16 +147,21 @@ class ErrorHandler {
 
   static ApiException _handleStatusCode(int? statusCode, dynamic data) {
     String defaultMessage = 'Something went wrong';
-    if (data is Map<String, dynamic>) {
+    if (data is Map) {
       if (data['message'] != null && data['message'].toString().trim().isNotEmpty) {
         defaultMessage = data['message'].toString().trim();
       } else if (data['error'] != null && data['error'].toString().trim().isNotEmpty) {
         defaultMessage = data['error'].toString().trim();
       } else if (data['detail'] != null && data['detail'].toString().trim().isNotEmpty) {
         defaultMessage = data['detail'].toString().trim();
+      } else if (data['errorCode'] != null && data['errorCode'].toString().trim().isNotEmpty) {
+        defaultMessage = data['errorCode'].toString().trim();
       }
     } else if (data is String && data.trim().isNotEmpty) {
-      defaultMessage = cleanErrorMessage(data);
+      final trimmedData = data.trim();
+      if (!trimmedData.startsWith('<')) {
+        defaultMessage = cleanErrorMessage(trimmedData);
+      }
     }
 
     defaultMessage = cleanErrorMessage(defaultMessage);
@@ -121,13 +184,13 @@ class ErrorHandler {
       case 429:
         return ApiException(message: hasServerMessage ? defaultMessage : 'Too many requests', statusCode: 429);
       case 500:
-        return ApiException(message: hasServerMessage ? defaultMessage : 'Internal server error', statusCode: 500);
+        return ApiException(message: hasServerMessage ? defaultMessage : 'Internal server error (500). Please try again shortly.', statusCode: 500);
       case 502:
-        return ApiException(message: hasServerMessage ? defaultMessage : 'Bad gateway', statusCode: 502);
+        return ApiException(message: hasServerMessage ? defaultMessage : 'Bad gateway (502). Server is temporarily unavailable.', statusCode: 502);
       case 503:
-        return ApiException(message: hasServerMessage ? defaultMessage : 'Service unavailable', statusCode: 503);
+        return ApiException(message: hasServerMessage ? defaultMessage : _serverUnavailableMessage, statusCode: 503);
       case 504:
-        return ApiException(message: hasServerMessage ? defaultMessage : 'Gateway timeout', statusCode: 504);
+        return ApiException(message: hasServerMessage ? defaultMessage : 'Gateway timeout (504). Server is temporarily unavailable.', statusCode: 504);
       default:
         return ApiException(message: defaultMessage, statusCode: statusCode);
     }
@@ -136,7 +199,7 @@ class ErrorHandler {
   static Failure mapExceptionToFailure(Object e) {
     if (e is ApiException) {
       return ServerFailure(cleanErrorMessage(e.message));
-    } else if (e is DioException) {
+    } else if (e is DioException || e is SocketException || e is FormatException) {
       return ServerFailure(cleanErrorMessage(handle(e).message));
     }
     return ServerFailure(cleanErrorMessage(e.toString()));

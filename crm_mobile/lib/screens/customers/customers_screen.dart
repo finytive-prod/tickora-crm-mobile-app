@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:crm_mobile/core/network/error_handler.dart';
 import 'package:crm_mobile/core/theme/app_colors.dart';
 import 'package:crm_mobile/models/customer.dart';
 import 'package:crm_mobile/widgets/customer_card.dart';
@@ -275,7 +276,7 @@ class _CustomersViewState extends State<_CustomersView> {
 
                 if (state is CustomerError) {
                   final err = state.message;
-                  if (err.contains('503') || err.toLowerCase().contains('service unavailable')) {
+                  if (ErrorHandler.isServerDownMessage(err)) {
                     return ServerError503Widget(
                       onRetry: () {
                         context.read<CustomerBloc>().add(FetchCustomers(searchQuery: _searchController.text.trim()));
@@ -316,7 +317,7 @@ class _CustomersViewState extends State<_CustomersView> {
                   }
                 }
               },
-              backgroundColor: AppColors.primary,
+              backgroundColor: AppColors.buttonPrimary,
               child: const Icon(Icons.add, color: Colors.white),
             )
           : null,

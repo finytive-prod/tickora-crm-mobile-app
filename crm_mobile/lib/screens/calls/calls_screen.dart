@@ -7,6 +7,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:crm_mobile/repositories/leads_repository.dart';
 import 'package:crm_mobile/usecases/get_staff_users_usecase.dart';
 import 'package:crm_mobile/core/network/error_handler.dart';
+import 'package:crm_mobile/widgets/poor_internet_widget.dart';
+import 'package:crm_mobile/widgets/server_error_503_widget.dart';
 import 'package:crm_mobile/widgets/spinning_logo.dart';
 import 'package:crm_mobile/screens/leads/lead_details_screen.dart';
 import 'package:crm_mobile/core/services/auto_call_recording_uploader.dart';
@@ -387,9 +389,14 @@ class _CallsScreenState extends State<CallsScreen> with WidgetsBindingObserver {
                   child: SpinningLogo(size: 60),
                 ),
               ] else if (_errorMessage != null) ...[
-                const SizedBox(height: 30),
-                Center(
-                  child: Container(
+                if (ErrorHandler.isServerDownMessage(_errorMessage))
+                  ServerError503Widget(onRetry: _handleRefresh)
+                else if (ErrorHandler.isNetworkMessage(_errorMessage))
+                  PoorInternetWidget(onRetry: _handleRefresh)
+                else ...[
+                  const SizedBox(height: 30),
+                  Center(
+                    child: Container(
                     width: double.infinity,
                     padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
                     decoration: BoxDecoration(
@@ -445,7 +452,7 @@ class _CallsScreenState extends State<CallsScreen> with WidgetsBindingObserver {
                         ElevatedButton.icon(
                           onPressed: _handleRefresh,
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.primary,
+                            backgroundColor: AppColors.buttonPrimary,
                             elevation: 0,
                             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
                             shape: RoundedRectangleBorder(
@@ -466,6 +473,7 @@ class _CallsScreenState extends State<CallsScreen> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
+                ],
               ] else ...[
                 const Text(
                   'Staff Call Breakdown',

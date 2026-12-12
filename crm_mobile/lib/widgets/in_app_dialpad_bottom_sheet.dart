@@ -430,7 +430,7 @@ class _InAppDialpadBottomSheetState extends State<InAppDialpadBottomSheet> {
               onLongPress: _onPasteFromClipboard,
               child: Container(
                 width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                 decoration: BoxDecoration(
                   color: const Color(0xFFF9FAFB),
                   borderRadius: BorderRadius.circular(16),
@@ -446,10 +446,14 @@ class _InAppDialpadBottomSheetState extends State<InAppDialpadBottomSheet> {
                         showCursor: true,
                         readOnly: true,
                         enableInteractiveSelection: true,
-                        style: const TextStyle(
-                          fontSize: 26,
+                        style: TextStyle(
+                          fontSize: _phoneNumber.length >= 14
+                              ? 17
+                              : (_phoneNumber.length > 10 ? 19 : 22),
                           fontWeight: FontWeight.bold,
-                          letterSpacing: 2.0,
+                          letterSpacing: _phoneNumber.length >= 14
+                              ? 0.2
+                              : (_phoneNumber.length > 10 ? 0.5 : 0.8),
                           color: AppColors.textPrimary,
                         ),
                         cursorColor: AppColors.primary,
@@ -463,6 +467,7 @@ class _InAppDialpadBottomSheetState extends State<InAppDialpadBottomSheet> {
                             letterSpacing: 0,
                             color: AppColors.textHint,
                           ),
+                          isDense: true,
                           border: InputBorder.none,
                           focusedBorder: InputBorder.none,
                           enabledBorder: InputBorder.none,
@@ -475,46 +480,63 @@ class _InAppDialpadBottomSheetState extends State<InAppDialpadBottomSheet> {
                         },
                       ),
                     ),
-                    if (_phoneNumber.isNotEmpty)
+                    if (_phoneNumber.isNotEmpty) ...[
                       IconButton(
-                        icon: const Icon(Icons.content_copy_rounded, color: AppColors.primary, size: 20),
+                        icon: const Icon(Icons.content_copy_rounded, color: AppColors.primary, size: 19),
                         onPressed: _onCopyToClipboard,
                         tooltip: 'Copy phone number',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                        style: IconButton.styleFrom(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
                       ),
-                    InkWell(
-                      onTap: _onPasteFromClipboard,
-                      borderRadius: BorderRadius.circular(20),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: AppColors.primary.withOpacity(0.1),
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(
-                            color: AppColors.primary.withOpacity(0.2),
-                            width: 1,
+                      const SizedBox(width: 4),
+                      IconButton(
+                        icon: const Icon(Icons.content_paste_rounded, color: AppColors.primary, size: 19),
+                        onPressed: _onPasteFromClipboard,
+                        tooltip: 'Paste phone number',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                        style: IconButton.styleFrom(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                      ),
+                    ] else
+                      InkWell(
+                        onTap: _onPasteFromClipboard,
+                        borderRadius: BorderRadius.circular(20),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: AppColors.primary.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: AppColors.primary.withValues(alpha: 0.2),
+                              width: 1,
+                            ),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.content_paste_rounded,
+                                color: AppColors.primary,
+                                size: 16,
+                              ),
+                              SizedBox(width: 4),
+                              Text(
+                                'Tap to paste',
+                                style: TextStyle(
+                                  color: AppColors.primary,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.content_paste_rounded,
-                              color: AppColors.primary,
-                              size: 16,
-                            ),
-                            SizedBox(width: 4),
-                            Text(
-                              'Tap to paste',
-                              style: TextStyle(
-                                color: AppColors.primary,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
                       ),
-                    ),
                   ],
                 ),
               ),
@@ -724,38 +746,43 @@ class _InAppDialpadBottomSheetState extends State<InAppDialpadBottomSheet> {
                                 ],
                               ),
                             ),
-                            ElevatedButton.icon(
-                              onPressed: () {
-                                final cleanNumber = _cleanDisplayPhoneNumber(_phoneNumber);
-                                final bloc = context.read<LeadsBloc>();
-                                final nav = Navigator.of(context);
-                                nav.pop();
-                                nav.push(
-                                  MaterialPageRoute(
-                                    builder: (_) => BlocProvider<LeadsBloc>.value(
-                                      value: bloc,
-                                      child: QuickInviteScreen(
-                                        initialPhoneNumber: cleanNumber,
+                            const SizedBox(width: 8),
+                            Flexible(
+                              fit: FlexFit.loose,
+                              child: ElevatedButton.icon(
+                                onPressed: () {
+                                  final cleanNumber = _cleanDisplayPhoneNumber(_phoneNumber);
+                                  final bloc = context.read<LeadsBloc>();
+                                  final nav = Navigator.of(context);
+                                  nav.pop();
+                                  nav.push(
+                                    MaterialPageRoute(
+                                      builder: (_) => BlocProvider<LeadsBloc>.value(
+                                        value: bloc,
+                                        child: QuickInviteScreen(
+                                          initialPhoneNumber: cleanNumber,
+                                        ),
                                       ),
                                     ),
+                                  );
+                                },
+                                icon: const Icon(Icons.flash_on, size: 14, color: Colors.white),
+                                label: const Text(
+                                  'Quick Invite',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.white,
                                   ),
-                                );
-                              },
-                              icon: const Icon(Icons.flash_on, size: 14, color: Colors.white),
-                              label: const Text(
-                                'Quick Invite',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold,
-                                  color: Colors.white,
                                 ),
-                              ),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.orange,
-                                elevation: 0,
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(8),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.orange,
+                                  elevation: 0,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
                                 ),
                               ),
                             ),
@@ -766,12 +793,14 @@ class _InAppDialpadBottomSheetState extends State<InAppDialpadBottomSheet> {
                           children: [
                             const Icon(Icons.person_outline, size: 18, color: AppColors.textHint),
                             const SizedBox(width: 8),
-                            const Text(
-                              'Enter phone number to search lead',
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: AppColors.textHint,
-                                fontWeight: FontWeight.w500,
+                            const Expanded(
+                              child: Text(
+                                'Enter phone number to search lead',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: AppColors.textHint,
+                                  fontWeight: FontWeight.w500,
+                                ),
                               ),
                             ),
                           ],
@@ -1218,7 +1247,7 @@ class MappedLeadDialog extends StatelessWidget {
                       height: 46,
                       child: ElevatedButton(
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.primary,
+                          backgroundColor: AppColors.buttonPrimary,
                           elevation: 0,
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(10),

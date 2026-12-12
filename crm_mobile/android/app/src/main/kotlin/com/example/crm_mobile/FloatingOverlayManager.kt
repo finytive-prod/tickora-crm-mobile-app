@@ -24,10 +24,13 @@ import android.widget.Button
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import io.flutter.plugin.common.MethodChannel
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import kotlin.math.abs
 
 /**
@@ -146,7 +149,9 @@ object FloatingOverlayManager {
     ) {
         mainHandler.post {
             Log.d(TAG, "updateLeadInfo: phone=$phoneNumber, name=$leadName, isExisting=$isExisting, badge=$badgeMessage, assignedTo=$assignedToName, isOther=$isAssignedToOther, isMe=$isAssignedToMe")
-            if (isExisting || badgeMessage.contains("FAILED", ignoreCase = true)) {
+            if (isExisting ||
+                badgeMessage.contains("FAILED", ignoreCase = true) ||
+                badgeMessage.contains("QUEUED", ignoreCase = true)) {
                 isQuickAdding = false
             }
             val cleanCurrent = currentPhoneNumber.replace("[^0-9]".toRegex(), "")
@@ -154,8 +159,10 @@ object FloatingOverlayManager {
             val last10Current = if (cleanCurrent.length >= 10) cleanCurrent.takeLast(10) else cleanCurrent
             val last10Incoming = if (cleanIncoming.length >= 10) cleanIncoming.takeLast(10) else cleanIncoming
 
-            val matches = currentPhoneNumber.isBlank() ||
-                currentPhoneNumber == "Unknown Number" ||
+            val isCurrentPlaceholder = currentPhoneNumber.isBlank() ||
+                currentPhoneNumber.equals("Unknown Number", ignoreCase = true) ||
+                currentPhoneNumber.equals("Incoming Call", ignoreCase = true)
+            val matches = isCurrentPlaceholder ||
                 currentPhoneNumber == phoneNumber ||
                 (last10Current.isNotEmpty() && last10Incoming.isNotEmpty() && (last10Current == last10Incoming || cleanCurrent.endsWith(last10Incoming) || cleanIncoming.endsWith(last10Current)))
 
@@ -214,9 +221,15 @@ object FloatingOverlayManager {
             return
         }
 
-        val isDifferentNumber = currentPhoneNumber.isNotBlank() && currentPhoneNumber != phoneNumber &&
-            !phoneNumber.endsWith(currentPhoneNumber.takeLast(10)) &&
-            !currentPhoneNumber.endsWith(phoneNumber.takeLast(10))
+        val currentDigits = currentPhoneNumber.replace("[^0-9]".toRegex(), "")
+        val newDigits = phoneNumber.replace("[^0-9]".toRegex(), "")
+        val isDifferentNumber = currentPhoneNumber.isNotBlank() &&
+            !currentPhoneNumber.equals("Unknown Number", ignoreCase = true) &&
+            !currentPhoneNumber.equals("Incoming Call", ignoreCase = true) &&
+            currentPhoneNumber != phoneNumber &&
+            (currentDigits.length < 7 || newDigits.length < 7 ||
+                !newDigits.endsWith(currentDigits.takeLast(10)) &&
+                !currentDigits.endsWith(newDigits.takeLast(10)))
 
         if (isDifferentNumber) {
             currentLeadName = ""
@@ -250,15 +263,22 @@ object FloatingOverlayManager {
             else -> "NEW NUMBER"
         }
 
-        // Notify Flutter over MethodChannel to check if lead exists in CRM
-        try {
-            MainActivity.methodChannelInstance?.let { channel ->
-                mainHandler.post {
-                    channel.invokeMethod("onCallDetected", mapOf("phoneNumber" to phoneNumber))
+        // Notify Flutter over MethodChannel to check if lead exists in CRM, or fall back natively
+        val digitsOnly = phoneNumber.replace("[^0-9]".toRegex(), "")
+        if (digitsOnly.length >= 7) {
+            val channel = MainActivity.methodChannelInstance
+            if (channel != null) {
+                try {
+                    mainHandler.post {
+                        channel.invokeMethod("onCallDetected", mapOf("phoneNumber" to phoneNumber))
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error notifying Flutter about call", e)
+                    lookupLeadNative(appContext, phoneNumber)
                 }
+            } else {
+                lookupLeadNative(appContext, phoneNumber)
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error notifying Flutter about call", e)
         }
 
         val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -451,8 +471,8 @@ object FloatingOverlayManager {
         tvCallerNumber.text = phoneNumber.ifBlank { "Unknown Number" }
 
         if (isAssignedToOther) {
-            // Case 1: Assigned to other user -> Show who it is assigned to, DO NOT allow tapping View button
-            val assignedDisplay = if (assignedToName.isNotBlank()) assignedToName else "Another User"
+            // Case 1: Assigned to other staff -> Show whom it is assigned to and hide Invite/action button
+            val assignedDisplay = if (assignedToName.isNotBlank()) assignedToName else "Another Staff"
             tvStatusBadge.text = "ASSIGNED TO ${assignedDisplay.uppercase()}"
             tvStatusBadge.setBackgroundResource(R.drawable.bg_badge_tracked)
             tvStatusBadge.setTextColor(ContextCompat.getColor(context, R.color.badge_tracked_text))
@@ -461,12 +481,11 @@ object FloatingOverlayManager {
             tvLeadMessage?.text = "Assigned to: $assignedDisplay"
             tvLeadMessage?.visibility = View.VISIBLE
 
-            btnCardAction.text = "Assigned to $assignedDisplay"
-            btnCardAction.isEnabled = false
-            btnCardAction.alpha = 0.65f
+            btnCardAction.visibility = View.GONE
             btnCardAction.setOnClickListener(null)
         } else if (isTracked || isCurrentLeadExisting) {
             // Case 2: Assigned to current user or existing in CRM -> allow viewing details
+            btnCardAction.visibility = View.VISIBLE
             btnCardAction.alpha = 1.0f
             tvStatusBadge.text = if (badgeText.isNotBlank()) badgeText else "LEAD ALREADY EXISTS"
             tvStatusBadge.setBackgroundResource(R.drawable.bg_badge_tracked)
@@ -484,19 +503,30 @@ object FloatingOverlayManager {
             }
         } else {
             // Case 3: Not assigned to anyone (or new number) -> ONLY allow tapping the Invite button
+            val isQueued = badgeText.contains("QUEUED", ignoreCase = true)
+            btnCardAction.visibility = View.VISIBLE
             btnCardAction.alpha = 1.0f
             tvStatusBadge.text = if (badgeText.isNotBlank()) badgeText else "NEW NUMBER"
             tvStatusBadge.setBackgroundResource(R.drawable.bg_badge_untracked)
             tvStatusBadge.setTextColor(ContextCompat.getColor(context, R.color.badge_untracked_text))
 
             tvCallerName.text = contactName.ifBlank { "Unknown Lead" }
-            tvLeadMessage?.visibility = View.GONE
+            if (isQueued) {
+                tvLeadMessage?.text = "Saved locally — call will sync to lead"
+                tvLeadMessage?.visibility = View.VISIBLE
+            } else {
+                tvLeadMessage?.visibility = View.GONE
+            }
 
             if (isQuickAdding) {
                 btnCardAction.text = "Inviting..."
                 btnCardAction.isEnabled = false
             } else {
-                btnCardAction.text = if (badgeText.contains("FAILED", ignoreCase = true)) "Retry Invite" else "Invite"
+                btnCardAction.text = when {
+                    isQueued -> "Retry Now"
+                    badgeText.contains("FAILED", ignoreCase = true) -> "Retry Invite"
+                    else -> "Invite"
+                }
                 btnCardAction.isEnabled = true
                 btnCardAction.setOnClickListener {
                     btnCardAction.text = "Inviting..."
@@ -536,8 +566,32 @@ object FloatingOverlayManager {
         isQuickAdding = true
         val channel = MainActivity.methodChannelInstance
         if (channel != null) {
-            mainHandler.post {
-                channel.invokeMethod("onQuickAddLeadFromOverlay", mapOf("phoneNumber" to activePhone))
+            try {
+                mainHandler.post {
+                    try {
+                        channel.invokeMethod(
+                            "onQuickAddLeadFromOverlay",
+                            mapOf("phoneNumber" to activePhone),
+                            object : MethodChannel.Result {
+                                override fun success(result: Any?) {}
+                                override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
+                                    Log.w(TAG, "Channel quick add error ($errorCode), falling back to native")
+                                    performNativeQuickInvite(context, activePhone)
+                                }
+                                override fun notImplemented() {
+                                    Log.w(TAG, "Channel quick add notImplemented, falling back to native")
+                                    performNativeQuickInvite(context, activePhone)
+                                }
+                            }
+                        )
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Channel quick add failed, falling back to native", e)
+                        performNativeQuickInvite(context, activePhone)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Error scheduling channel quick add, falling back to native", e)
+                performNativeQuickInvite(context, activePhone)
             }
         } else {
             Log.d(TAG, "methodChannelInstance is null, performing direct background invite from overlay")
@@ -545,28 +599,215 @@ object FloatingOverlayManager {
         }
     }
 
-    private fun performNativeQuickInvite(context: Context, phoneNumber: String) {
+    private fun lookupLeadNative(context: Context, phoneNumber: String) {
         Thread {
             try {
-                val cleanDigits = phoneNumber.replace("[^0-9]".toRegex(), "")
-                val phoneToSave = if (cleanDigits.length >= 10) cleanDigits.takeLast(10) else cleanDigits
+                val digits = phoneNumber.replace("[^0-9]".toRegex(), "")
+                if (digits.length < 7) return@Thread
+                val last10 = if (digits.length >= 10) digits.takeLast(10) else digits
 
                 val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-                val token = prefs.getString("flutter.token", "") ?: ""
-                val userId = prefs.getString("flutter.userId", "") ?: ""
+                val token = (prefs.getString("flutter.token", null)
+                    ?: prefs.getString("flutter.oauth_access_token", null)
+                    ?: "").trim()
+                if (token.isEmpty()) return@Thread
 
-                val endpoint = "http://50.117.0.165:8080/api/crm/lead-service/leads/quick-invite"
-                val url = URL(endpoint)
-                val conn = (url.openConnection() as HttpURLConnection).apply {
+                val leadsBase = (prefs.getString("flutter.overlay_leads_base_url", null) ?: "")
+                    .trim()
+                    .ifEmpty { "https://qa.69-46-84-35.sslip.io/api/crm/lead-service" }
+                    .trimEnd('/')
+                val tenantId = (prefs.getString("flutter.organizationId", null)
+                    ?: prefs.getString("flutter.tenantId", null)
+                    ?: "").trim()
+
+                val conn = (URL("$leadsBase/leads/search/number?phone=${URLEncoder.encode(last10, "UTF-8")}")
+                    .openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("Authorization", "Bearer $token")
+                    if (tenantId.isNotEmpty()) setRequestProperty("X-Tenant-ID", tenantId)
+                }
+
+                if (conn.responseCode in 200..299) {
+                    val bodyStr = conn.inputStream.bufferedReader().use { it.readText() }
+                    val data = JSONObject(bodyStr).optJSONObject("data")
+                    if (data != null) {
+                        val leadId = data.optString("leadId", "").ifBlank { data.optString("id", "") }.trim()
+                        val alreadyMapped = data.optBoolean("alreadyMapped", false) || leadId.isNotEmpty()
+                        if (alreadyMapped) {
+                            val leadName = data.optString("name", "").ifBlank {
+                                data.optString("leadNumber", "").ifBlank { "Existing Lead" }
+                            }.trim()
+                            val assignedToId = data.optString("assignedToId", "").ifBlank {
+                                data.optString("ownerUserId", "")
+                            }.trim()
+                            var assignedToName = data.optString("assignedToName", "").ifBlank {
+                                data.optString("assignedToInfo", "").ifBlank {
+                                    data.optString("assignedToRole", "")
+                                }
+                            }.trim()
+                            val canView = data.optBoolean("canView", true)
+
+                            val currentUserId = (prefs.getString("flutter.userId", "") ?: "").trim()
+                            val currentUserName = (prefs.getString("flutter.userName", "") ?: "").trim().lowercase()
+                            val cleanAssigned = assignedToName.lowercase()
+                            val isUnassigned = assignedToName.isEmpty() ||
+                                cleanAssigned in listOf("unassigned", "null", "n/a", "none")
+
+                            val isMine = if (assignedToId.isNotEmpty() && currentUserId.isNotEmpty()) {
+                                assignedToId == currentUserId
+                            } else if (!isUnassigned || assignedToId.isNotEmpty()) {
+                                currentUserName.isNotEmpty() &&
+                                    cleanAssigned.substringBefore(" - ").trim() == currentUserName &&
+                                    canView
+                            } else {
+                                canView
+                            }
+
+                            val isOther = !isMine || !canView
+                            if (isOther && assignedToName.isEmpty()) assignedToName = "Another Staff"
+
+                            updateLeadInfo(
+                                phoneNumber = phoneNumber,
+                                leadName = leadName,
+                                leadId = if (isOther && !canView) "" else leadId,
+                                isExisting = true,
+                                badgeMessage = if (isOther) "ASSIGNED TO ${assignedToName.uppercase()}" else "LEAD ALREADY EXISTS",
+                                assignedToName = assignedToName,
+                                isAssignedToOther = isOther,
+                                isAssignedToMe = !isOther
+                            )
+                        }
+                    }
+                }
+                conn.disconnect()
+            } catch (e: Exception) {
+                Log.w(TAG, "Native overlay lookup failed: ${e.message}")
+            }
+        }.start()
+    }
+
+    private fun upsertNativePendingInvite(
+        prefs: android.content.SharedPreferences,
+        phoneToSave: String,
+        userId: String,
+        leadCreated: Boolean
+    ) {
+        try {
+            val raw = prefs.getString("flutter.pending_overlay_quick_invites", null)
+            val existing = if (!raw.isNullOrBlank()) JSONArray(raw) else JSONArray()
+            val updated = JSONArray()
+            for (i in 0 until existing.length()) {
+                val obj = existing.optJSONObject(i) ?: continue
+                val digits = obj.optString("phoneNumber", "").replace("[^0-9]".toRegex(), "")
+                val key = if (digits.length >= 10) digits.takeLast(10) else digits
+                if (key != phoneToSave) {
+                    updated.put(obj)
+                }
+            }
+            updated.put(JSONObject().apply {
+                put("phoneNumber", phoneToSave)
+                put("assignedTo", userId)
+                put("leadStatusId", "")
+                put("callStartTimestamp", System.currentTimeMillis())
+                put("leadCreated", leadCreated)
+            })
+            prefs.edit().putString("flutter.pending_overlay_quick_invites", updated.toString()).apply()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to persist native pending invite", e)
+        }
+    }
+
+    private fun removeNativePendingInvite(
+        prefs: android.content.SharedPreferences,
+        phoneToSave: String
+    ) {
+        try {
+            val raw = prefs.getString("flutter.pending_overlay_quick_invites", null) ?: return
+            val existing = JSONArray(raw)
+            val updated = JSONArray()
+            for (i in 0 until existing.length()) {
+                val obj = existing.optJSONObject(i) ?: continue
+                val digits = obj.optString("phoneNumber", "").replace("[^0-9]".toRegex(), "")
+                val key = if (digits.length >= 10) digits.takeLast(10) else digits
+                if (key != phoneToSave) {
+                    updated.put(obj)
+                }
+            }
+            if (updated.length() == 0) {
+                prefs.edit().remove("flutter.pending_overlay_quick_invites").apply()
+            } else {
+                prefs.edit().putString("flutter.pending_overlay_quick_invites", updated.toString()).apply()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to remove native pending invite", e)
+        }
+    }
+
+    private fun extractLeadIdFromJson(bodyStr: String): String {
+        if (bodyStr.isBlank()) return ""
+        return try {
+            val json = JSONObject(bodyStr)
+            val data = json.optJSONObject("data")
+            listOf(
+                data?.optString("leadId", "").orEmpty(),
+                data?.optString("id", "").orEmpty(),
+                json.optString("leadId", ""),
+                json.optString("id", "")
+            ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim().orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun performNativeQuickInvite(context: Context, phoneNumber: String) {
+        Thread {
+            val cleanDigits = phoneNumber.replace("[^0-9]".toRegex(), "")
+            val phoneToSave = if (cleanDigits.length >= 10) cleanDigits.takeLast(10) else cleanDigits
+            val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            val token = (prefs.getString("flutter.token", null)
+                ?: prefs.getString("flutter.oauth_access_token", null)
+                ?: "").trim()
+            val userId = (prefs.getString("flutter.userId", "") ?: "").trim()
+            val tenantId = (prefs.getString("flutter.organizationId", null)
+                ?: prefs.getString("flutter.tenantId", null)
+                ?: "").trim()
+            val leadsBase = (prefs.getString("flutter.overlay_leads_base_url", null) ?: "")
+                .trim()
+                .ifEmpty { "https://qa.69-46-84-35.sslip.io/api/crm/lead-service" }
+                .trimEnd('/')
+
+            if (token.isEmpty()) {
+                mainHandler.post {
+                    isQuickAdding = false
+                    updateLeadInfo(
+                        phoneNumber = phoneNumber,
+                        leadName = "Unknown Lead",
+                        leadId = "",
+                        isExisting = false,
+                        badgeMessage = "ADD FAILED - RETRY"
+                    )
+                    android.widget.Toast.makeText(context, "Please sign in to CRM first", android.widget.Toast.LENGTH_SHORT).show()
+                }
+                return@Thread
+            }
+
+            upsertNativePendingInvite(prefs, phoneToSave, userId, leadCreated = false)
+
+            var conn: HttpURLConnection? = null
+            try {
+                val url = URL("$leadsBase/leads/quick-invite")
+                conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
-                    connectTimeout = 10000
-                    readTimeout = 10000
+                    connectTimeout = 20000
+                    readTimeout = 25000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     setRequestProperty("Accept", "application/json")
-                    if (token.isNotBlank()) {
-                        setRequestProperty("Authorization", "Bearer $token")
-                    }
+                    setRequestProperty("Authorization", "Bearer $token")
+                    if (tenantId.isNotEmpty()) setRequestProperty("X-Tenant-ID", tenantId)
                 }
 
                 val jsonPayload = JSONObject().apply {
@@ -587,14 +828,37 @@ object FloatingOverlayManager {
                 }
 
                 val responseCode = conn.responseCode
+                val bodyStr = try {
+                    val stream = if (responseCode in 200..299) conn.inputStream else conn.errorStream
+                    stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
                 Log.d(TAG, "performNativeQuickInvite: responseCode=$responseCode")
 
-                if (responseCode in 200..204) {
+                val lowerBody = bodyStr.lowercase()
+                val isAlreadyExists = responseCode == 409 ||
+                    lowerBody.contains("already") ||
+                    lowerBody.contains("duplicate")
+
+                if (responseCode in 200..204 || isAlreadyExists) {
+                    val extractedId = extractLeadIdFromJson(bodyStr)
+                    if (extractedId.isNotEmpty()) {
+                        prefs.edit()
+                            .putString("flutter.pending_lead_call_id", extractedId)
+                            .putString("flutter.pending_lead_phone", phoneToSave)
+                            .putLong("flutter.pending_lead_time", System.currentTimeMillis())
+                            .apply()
+                        removeNativePendingInvite(prefs, phoneToSave)
+                    } else {
+                        upsertNativePendingInvite(prefs, phoneToSave, userId, leadCreated = true)
+                    }
+
                     mainHandler.post {
                         updateLeadInfo(
                             phoneNumber = phoneNumber,
                             leadName = "quick call user",
-                            leadId = "",
+                            leadId = extractedId,
                             isExisting = true,
                             badgeMessage = "LEAD ALREADY EXISTS",
                             assignedToName = "You",
@@ -603,27 +867,44 @@ object FloatingOverlayManager {
                         )
                         android.widget.Toast.makeText(context, "Lead invited successfully", android.widget.Toast.LENGTH_SHORT).show()
                     }
-                } else {
+                } else if (responseCode in 400..499 && responseCode != 408 && responseCode != 429) {
+                    removeNativePendingInvite(prefs, phoneToSave)
                     mainHandler.post {
-                        isQuickAdding = false
-                        floatingView?.findViewById<Button>(R.id.btnCardAction)?.apply {
-                            text = "Retry Invite"
-                            isEnabled = true
-                        }
+                        updateLeadInfo(
+                            phoneNumber = phoneNumber,
+                            leadName = "Unknown Lead",
+                            leadId = "",
+                            isExisting = false,
+                            badgeMessage = "ADD FAILED - RETRY"
+                        )
                         android.widget.Toast.makeText(context, "Failed to invite lead ($responseCode)", android.widget.Toast.LENGTH_SHORT).show()
                     }
-                }
-                conn.disconnect()
-            } catch (e: Exception) {
-                Log.e(TAG, "Error in performNativeQuickInvite", e)
-                mainHandler.post {
-                    isQuickAdding = false
-                    floatingView?.findViewById<Button>(R.id.btnCardAction)?.apply {
-                        text = "Retry Invite"
-                        isEnabled = true
+                } else {
+                    mainHandler.post {
+                        updateLeadInfo(
+                            phoneNumber = phoneNumber,
+                            leadName = "Unknown Caller",
+                            leadId = "",
+                            isExisting = false,
+                            badgeMessage = "QUEUED - WILL SYNC"
+                        )
+                        android.widget.Toast.makeText(context, "Slow network: Call & lead queued for auto-sync", android.widget.Toast.LENGTH_SHORT).show()
                     }
-                    android.widget.Toast.makeText(context, "Invite error: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
                 }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error in performNativeQuickInvite (keeping queued for auto-sync)", e)
+                mainHandler.post {
+                    updateLeadInfo(
+                        phoneNumber = phoneNumber,
+                        leadName = "Unknown Caller",
+                        leadId = "",
+                        isExisting = false,
+                        badgeMessage = "QUEUED - WILL SYNC"
+                    )
+                    android.widget.Toast.makeText(context, "Slow network: Call & lead queued for auto-sync", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                conn?.disconnect()
             }
         }.start()
     }

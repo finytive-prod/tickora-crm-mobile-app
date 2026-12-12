@@ -9,6 +9,7 @@ import 'package:crm_mobile/usecases/reorder_lead_status_usecase.dart';
 import 'package:crm_mobile/usecases/set_default_lead_status_usecase.dart';
 import 'package:crm_mobile/usecases/create_lead_status_usecase.dart';
 import 'package:crm_mobile/usecases/create_lead_source_usecase.dart';
+import 'package:crm_mobile/usecases/update_lead_source_usecase.dart';
 import 'package:crm_mobile/usecases/delete_lead_source_usecase.dart';
 import 'package:crm_mobile/usecases/get_lead_source_categories_usecase.dart';
 import 'package:crm_mobile/usecases/get_permission_modules_usecase.dart';
@@ -17,8 +18,11 @@ import 'package:crm_mobile/usecases/get_role_details_usecase.dart';
 import 'package:crm_mobile/usecases/create_role_usecase.dart';
 import 'package:crm_mobile/usecases/update_role_usecase.dart';
 import 'package:crm_mobile/usecases/reorder_role_priority_usecase.dart';
+import 'package:crm_mobile/blocs/leads_bloc.dart';
 import 'package:crm_mobile/blocs/settings_event.dart';
 import 'package:crm_mobile/blocs/settings_state.dart';
+import 'package:crm_mobile/injection/injection.dart';
+import 'package:crm_mobile/repositories/settings_repository.dart';
 
 class SettingsBloc extends Bloc<SettingsEvent, SettingsState> {
   final GetCustomFieldsListUseCase getCustomFieldsListUseCase;
@@ -31,6 +35,7 @@ class SettingsBloc extends Bloc<SettingsEvent, SettingsState> {
   final SetDefaultLeadStatusUseCase setDefaultLeadStatusUseCase;
   final CreateLeadStatusUseCase createLeadStatusUseCase;
   final CreateLeadSourceUseCase createLeadSourceUseCase;
+  final UpdateLeadSourceUseCase? updateLeadSourceUseCase;
   final DeleteLeadSourceUseCase deleteLeadSourceUseCase;
   final GetLeadSourceCategoriesUseCase getLeadSourceCategoriesUseCase;
   final GetPermissionModulesUseCase getPermissionModulesUseCase;
@@ -51,6 +56,7 @@ class SettingsBloc extends Bloc<SettingsEvent, SettingsState> {
     required this.setDefaultLeadStatusUseCase,
     required this.createLeadStatusUseCase,
     required this.createLeadSourceUseCase,
+    this.updateLeadSourceUseCase,
     required this.deleteLeadSourceUseCase,
     required this.getLeadSourceCategoriesUseCase,
     required this.getPermissionModulesUseCase,
@@ -69,6 +75,7 @@ class SettingsBloc extends Bloc<SettingsEvent, SettingsState> {
     on<SetDefaultLeadStatus>(_onSetDefaultLeadStatus);
     on<FetchLeadSources>(_onFetchLeadSources);
     on<CreateLeadSource>(_onCreateLeadSource);
+    on<UpdateLeadSource>(_onUpdateLeadSource);
     on<DeleteLeadSource>(_onDeleteLeadSource);
     on<FetchPermissionModules>(_onFetchPermissionModules);
     on<FetchRolesDropdown>(_onFetchRolesDropdown);
@@ -196,7 +203,10 @@ class SettingsBloc extends Bloc<SettingsEvent, SettingsState> {
 
     sourcesResult.fold(
       (failure) => emit(SettingsError(failure.message)),
-      (sources) => emit(LeadSourcesLoaded(sources, categories)),
+      (sources) {
+        LeadsBloc.updateCachedSources(sources);
+        emit(LeadSourcesLoaded(sources, categories));
+      },
     );
   }
 
@@ -209,7 +219,31 @@ class SettingsBloc extends Bloc<SettingsEvent, SettingsState> {
 
     result.fold(
       (failure) => emit(SettingsError(failure.message)),
-      (_) => emit(LeadSourceCreated()),
+      (_) {
+        LeadsBloc.invalidateSourcesCache();
+        emit(LeadSourceCreated());
+      },
+    );
+  }
+
+  Future<void> _onUpdateLeadSource(
+    UpdateLeadSource event,
+    Emitter<SettingsState> emit,
+  ) async {
+    emit(SettingsLoading());
+    final result = updateLeadSourceUseCase != null
+        ? await updateLeadSourceUseCase!(event.id, event.sourceData)
+        : await sl<SettingsRepository>().updateLeadSource(
+            event.id,
+            event.sourceData,
+          );
+
+    result.fold(
+      (failure) => emit(SettingsError(failure.message)),
+      (_) {
+        LeadsBloc.invalidateSourcesCache();
+        emit(LeadSourceUpdated());
+      },
     );
   }
 
@@ -222,7 +256,10 @@ class SettingsBloc extends Bloc<SettingsEvent, SettingsState> {
 
     result.fold(
       (failure) => emit(SettingsError(failure.message)),
-      (_) => emit(LeadSourceDeleted()),
+      (_) {
+        LeadsBloc.invalidateSourcesCache();
+        emit(LeadSourceDeleted());
+      },
     );
   }
 

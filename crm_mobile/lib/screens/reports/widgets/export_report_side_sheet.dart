@@ -410,7 +410,7 @@ class _ExportReportSideSheetState extends State<ExportReportSideSheet> {
                     child: ElevatedButton(
                       onPressed: _isExporting ? null : _handleExport,
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.primary,
+                        backgroundColor: AppColors.buttonPrimary,
                         padding: const EdgeInsets.symmetric(vertical: 14),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                         elevation: 0,

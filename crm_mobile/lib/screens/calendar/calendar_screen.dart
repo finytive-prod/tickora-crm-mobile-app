@@ -216,7 +216,7 @@ class _CalendarScreenViewState extends State<CalendarScreenView> {
                   width: double.infinity,
                   child: ElevatedButton(
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primary,
+                      backgroundColor: AppColors.buttonPrimary,
                       foregroundColor: Colors.white,
                       elevation: 0,
                       padding: const EdgeInsets.symmetric(vertical: 16),
@@ -348,7 +348,7 @@ class _CalendarScreenViewState extends State<CalendarScreenView> {
         ),
       ),
       floatingActionButton: FloatingActionButton(
-        backgroundColor: AppColors.primary,
+        backgroundColor: AppColors.buttonPrimary,
         onPressed: () {
           Navigator.push(
             context,

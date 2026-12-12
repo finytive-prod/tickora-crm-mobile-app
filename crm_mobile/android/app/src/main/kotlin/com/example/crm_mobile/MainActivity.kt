@@ -30,6 +30,10 @@ class MainActivity: FlutterActivity() {
     private val ROLE_REQUEST_CODE = 301
 
     private var pendingPermissionsQueue = mutableListOf<String>()
+    private var pendingPermissionCheck: Array<String>? = null
+    private var pendingPermissionStartMs: Long = 0L
+    private var pendingFallbackToNotifications: Boolean = false
+    private var pendingRoleStartMs: Long = 0L
     private var pendingResult: MethodChannel.Result? = null
     private var methodChannel: MethodChannel? = null
     private var initialOverlayAction: String? = null
@@ -72,7 +76,9 @@ class MainActivity: FlutterActivity() {
                             Log.d("MainActivity", "PhoneStateListener detected incoming: $num")
                             CallReceiver.startNewCall(num, isOutgoing = false)
                             if (FloatingOverlayManager.isShowing &&
-                                (FloatingOverlayManager.currentPhoneNumber.isBlank() || FloatingOverlayManager.currentPhoneNumber == "Unknown Number")) {
+                                (FloatingOverlayManager.currentPhoneNumber.isBlank() ||
+                                    FloatingOverlayManager.currentPhoneNumber.equals("Unknown Number", ignoreCase = true) ||
+                                    FloatingOverlayManager.currentPhoneNumber.equals("Incoming Call", ignoreCase = true))) {
                                 FloatingOverlayManager.show(this@MainActivity, num)
                             }
                         }
@@ -121,6 +127,10 @@ class MainActivity: FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        android.os.Looper.myQueue().addIdleHandler {
+            OAuthWebViewManager.prewarm(applicationContext)
+            false
+        }
 
         val callRecordingManager = CallRecordingManager(this)
         val documentDownloader = DocumentDownloader(this)
@@ -152,104 +162,29 @@ class MainActivity: FlutterActivity() {
                     result.success(true)
                 }
                 "hasOverlayPermission" -> {
-                    val hasPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        Settings.canDrawOverlays(this)
-                    } else {
-                        true
-                    }
-                    result.success(hasPerm)
+                    result.success(hasOverlayPermCompat())
                 }
                 "requestOverlayPermission" -> {
-                    var opened = false
-                    try {
-                        val miuiIntent = Intent("miui.intent.action.APP_PERM_EDITOR").apply {
-                            setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity")
-                            putExtra("extra_pkgname", packageName)
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        startActivity(miuiIntent)
-                        opened = true
-                    } catch (_: Exception) {}
-
-                    if (!opened && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
-                        try {
-                            val overlayIntent = Intent(
-                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                Uri.parse("package:$packageName")
-                            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                            startActivity(overlayIntent)
-                            opened = true
-                        } catch (e: Exception) {
-                            try {
-                                val genericIntent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                startActivity(genericIntent)
-                                opened = true
-                            } catch (_: Exception) {}
-                        }
-                    }
-
-                    if (!opened) {
-                        try {
-                            val appDetailsIntent = Intent(
-                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.parse("package:$packageName")
-                            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                            startActivity(appDetailsIntent)
-                        } catch (_: Exception) {}
-                    }
+                    openOverlayPermissionSettings()
                     result.success(null)
                 }
                 "hasCallScreeningRole" -> {
-                    val held = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val roleManager = getSystemService(android.app.role.RoleManager::class.java)
-                        roleManager != null && roleManager.isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING)
-                    } else {
-                        true
-                    }
-                    result.success(held)
+                    result.success(hasCallScreeningRoleCompat())
                 }
                 "requestCallScreeningRole" -> {
-                    var launched = false
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        try {
-                            val roleManager = getSystemService(android.app.role.RoleManager::class.java)
-                            if (roleManager != null && roleManager.isRoleAvailable(android.app.role.RoleManager.ROLE_CALL_SCREENING)) {
-                                if (!roleManager.isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING)) {
-                                    val roleIntent = roleManager.createRequestRoleIntent(android.app.role.RoleManager.ROLE_CALL_SCREENING)
-                                    startActivityForResult(roleIntent, ROLE_REQUEST_CODE)
-                                    launched = true
-                                } else {
-                                    launched = true
-                                }
-                            }
-                        } catch (e: Exception) {
-                            Log.e("MainActivity", "Error requesting ROLE_CALL_SCREENING via RoleManager", e)
-                        }
-                    }
-
-                    if (!launched) {
-                        try {
-                            val defaultAppsIntent = Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            startActivity(defaultAppsIntent)
-                            launched = true
-                        } catch (_: Exception) {}
-                    }
-
-                    if (!launched) {
-                        try {
-                            val appDetailsIntent = Intent(
-                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.parse("package:$packageName")
-                            ).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            startActivity(appDetailsIntent)
-                        } catch (_: Exception) {}
-                    }
+                    launchCallScreeningRoleRequest()
+                    result.success(null)
+                }
+                "getAppPermissionsStatus" -> {
+                    result.success(getAppPermissionsStatus(callRecordingManager))
+                }
+                "requestAppPermission" -> {
+                    val key = call.argument<String>("key") ?: ""
+                    requestAppPermission(key, result)
+                }
+                "openPermissionSettings" -> {
+                    val key = call.argument<String>("key") ?: ""
+                    openPermissionSettingsForKey(key)
                     result.success(null)
                 }
                 "getInitialOverlayAction" -> {
@@ -431,14 +366,29 @@ class MainActivity: FlutterActivity() {
                         result.error("INVALID_ARGS", "OAuth URL cannot be empty", null)
                         return@setMethodCallHandler
                     }
+                    val replied = java.util.concurrent.atomic.AtomicBoolean(false)
                     OAuthWebViewManager.open(
-                        this, url, redirectUri,
-                        onComplete = { callbackUrl -> result.success(callbackUrl) },
-                        onFailure = { code -> result.error(code, "Secure login browser could not load", null) }
+                        activity = this,
+                        url = url,
+                        redirectUri = redirectUri,
+                        onComplete = { callbackUrl ->
+                            if (replied.compareAndSet(false, true)) {
+                                result.success(callbackUrl)
+                            }
+                        },
+                        onFailure = { code ->
+                            if (replied.compareAndSet(false, true)) {
+                                result.error(code, "Secure login browser could not load", null)
+                            }
+                        }
                     )
                 }
                 "closeOAuthWebView" -> {
-                    OAuthWebViewManager.dismiss()
+                    OAuthWebViewManager.dismiss(this)
+                    result.success(true)
+                }
+                "clearWebViewCookies" -> {
+                    OAuthWebViewManager.clearCookies()
                     result.success(true)
                 }
                 else -> {
@@ -491,9 +441,247 @@ class MainActivity: FlutterActivity() {
             return
         }
 
+        pendingPermissionCheck = null
         pendingPermissionsQueue = missing
         pendingResult = result
         requestNextPermission()
+    }
+
+    private fun hasAllPerms(vararg perms: String): Boolean = perms.all {
+        ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasOverlayPermCompat(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(this) else true
+
+    private fun hasCallScreeningRoleCompat(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val rm = getSystemService(android.app.role.RoleManager::class.java)
+            rm != null && rm.isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING)
+        } else {
+            true
+        }
+
+    private fun hasNotificationPermCompat(): Boolean {
+        val nmEnabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            (getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager)
+                ?.areNotificationsEnabled() ?: true
+        } else {
+            true
+        }
+        val runtimeOk = if (Build.VERSION.SDK_INT >= 33) {
+            hasAllPerms(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            true
+        }
+        return nmEnabled && runtimeOk
+    }
+
+    private fun getAppPermissionsStatus(callRecordingManager: CallRecordingManager): Map<String, Boolean> {
+        return mapOf(
+            "phone" to hasAllPerms(Manifest.permission.READ_PHONE_STATE, Manifest.permission.CALL_PHONE),
+            "callLog" to hasAllPerms(Manifest.permission.READ_CALL_LOG),
+            "storage" to callRecordingManager.hasStoragePermission(),
+            "overlay" to hasOverlayPermCompat(),
+            "notifications" to hasNotificationPermCompat(),
+            "microphone" to hasAllPerms(Manifest.permission.RECORD_AUDIO),
+            "contacts" to hasAllPerms(Manifest.permission.READ_CONTACTS),
+            "callScreening" to hasCallScreeningRoleCompat()
+        )
+    }
+
+    private fun openAppDetailsSettings() {
+        try {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                    .apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            )
+        } catch (_: Exception) {}
+    }
+
+    private fun openAppNotificationSettings() {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                .apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            openAppDetailsSettings()
+        }
+    }
+
+    private fun openOverlayPermissionSettings() {
+        var opened = false
+        try {
+            startActivity(
+                Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                    setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity")
+                    putExtra("extra_pkgname", packageName)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+            opened = true
+        } catch (_: Exception) {}
+
+        if (!opened && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                        .apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                )
+                opened = true
+            } catch (_: Exception) {
+                try {
+                    startActivity(
+                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                            .apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                    )
+                    opened = true
+                } catch (_: Exception) {}
+            }
+        }
+
+        if (!opened) openAppDetailsSettings()
+    }
+
+    private fun launchCallScreeningRoleRequest() {
+        var launched = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val roleManager = getSystemService(android.app.role.RoleManager::class.java)
+                if (roleManager != null && roleManager.isRoleAvailable(android.app.role.RoleManager.ROLE_CALL_SCREENING)) {
+                    if (!roleManager.isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING)) {
+                        pendingRoleStartMs = System.currentTimeMillis()
+                        startActivityForResult(
+                            roleManager.createRequestRoleIntent(android.app.role.RoleManager.ROLE_CALL_SCREENING),
+                            ROLE_REQUEST_CODE
+                        )
+                    }
+                    launched = true
+                }
+            } catch (e: Exception) {
+                Log.e("MainActivity", "Error requesting ROLE_CALL_SCREENING via RoleManager", e)
+            }
+        }
+        if (!launched) {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+                        .apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                )
+                launched = true
+            } catch (_: Exception) {}
+        }
+        if (!launched) openAppDetailsSettings()
+    }
+
+    private fun openPermissionSettingsForKey(key: String) {
+        when (key) {
+            "overlay" -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    try {
+                        startActivity(
+                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                                .apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                        )
+                        return
+                    } catch (_: Exception) {}
+                }
+                openAppDetailsSettings()
+            }
+            "notifications" -> openAppNotificationSettings()
+            "callScreening" -> {
+                try {
+                    startActivity(
+                        Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+                            .apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                    )
+                } catch (_: Exception) {
+                    openAppDetailsSettings()
+                }
+            }
+            else -> openAppDetailsSettings()
+        }
+    }
+
+    private fun requestRuntimePermissionGroup(
+        perms: Array<String>,
+        result: MethodChannel.Result,
+        fallbackToNotifications: Boolean = false
+    ) {
+        if (hasAllPerms(*perms)) {
+            result.success(true)
+            return
+        }
+        if (pendingResult != null) {
+            pendingResult?.success(false)
+            pendingResult = null
+            pendingPermissionCheck = null
+        }
+        pendingPermissionsQueue.clear()
+        pendingPermissionCheck = perms
+        pendingPermissionStartMs = System.currentTimeMillis()
+        pendingFallbackToNotifications = fallbackToNotifications
+        pendingResult = result
+        ActivityCompat.requestPermissions(this, perms, PERMISSION_REQUEST_CODE)
+    }
+
+    private fun requestAppPermission(key: String, result: MethodChannel.Result) {
+        when (key) {
+            "overlay" -> {
+                openOverlayPermissionSettings()
+                result.success(null)
+            }
+            "callScreening" -> {
+                launchCallScreeningRoleRequest()
+                result.success(null)
+            }
+            "notifications" -> {
+                if (Build.VERSION.SDK_INT >= 33 && !hasAllPerms(Manifest.permission.POST_NOTIFICATIONS)) {
+                    requestRuntimePermissionGroup(
+                        perms = arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                        result = result,
+                        fallbackToNotifications = true
+                    )
+                } else {
+                    openAppNotificationSettings()
+                    result.success(null)
+                }
+            }
+            "phone" -> requestRuntimePermissionGroup(
+                arrayOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.CALL_PHONE),
+                result
+            )
+            "callLog" -> requestRuntimePermissionGroup(
+                arrayOf(Manifest.permission.READ_CALL_LOG),
+                result
+            )
+            "storage" -> {
+                val perms = if (Build.VERSION.SDK_INT >= 33) {
+                    arrayOf("android.permission.READ_MEDIA_AUDIO")
+                } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                    arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                } else {
+                    arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+                }
+                requestRuntimePermissionGroup(perms, result)
+            }
+            "microphone" -> requestRuntimePermissionGroup(
+                arrayOf(Manifest.permission.RECORD_AUDIO),
+                result
+            )
+            "contacts" -> requestRuntimePermissionGroup(
+                arrayOf(Manifest.permission.READ_CONTACTS),
+                result
+            )
+            else -> result.success(false)
+        }
     }
 
     private fun requestNextPermission() {
@@ -509,7 +697,27 @@ class MainActivity: FlutterActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == PERMISSION_REQUEST_CODE) {
-            requestNextPermission()
+            val checkPerms = pendingPermissionCheck
+            if (checkPerms != null) {
+                val granted = hasAllPerms(*checkPerms)
+                val elapsedMs = System.currentTimeMillis() - pendingPermissionStartMs
+                val fallbackNotifs = pendingFallbackToNotifications
+                pendingPermissionCheck = null
+                pendingFallbackToNotifications = false
+                val res = pendingResult
+                pendingResult = null
+                if (!granted) {
+                    val canAskAgain = checkPerms.any {
+                        ActivityCompat.shouldShowRequestPermissionRationale(this, it)
+                    }
+                    if (!canAskAgain && elapsedMs < 400L) {
+                        if (fallbackNotifs) openAppNotificationSettings() else openAppDetailsSettings()
+                    }
+                }
+                res?.success(granted)
+            } else {
+                requestNextPermission()
+            }
         }
     }
 
@@ -517,6 +725,17 @@ class MainActivity: FlutterActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == ROLE_REQUEST_CODE) {
             Log.d("MainActivity", "Role request finished with resultCode=$resultCode")
+            val elapsedMs = System.currentTimeMillis() - pendingRoleStartMs
+            if (resultCode != RESULT_OK && !hasCallScreeningRoleCompat() && elapsedMs < 400L) {
+                try {
+                    startActivity(
+                        Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+                            .apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                    )
+                } catch (_: Exception) {
+                    openAppDetailsSettings()
+                }
+            }
         }
     }
 }

@@ -25,8 +25,6 @@ import 'package:crm_mobile/core/services/call_recording_service.dart';
 import 'package:crm_mobile/core/utils/phone_number_utils.dart';
 import 'package:crm_mobile/models/owner_call_report.dart';
 import 'package:crm_mobile/core/services/notification_service.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:crm_mobile/injection/injection.dart';
 
 abstract class LeadsRepository {
   Future<Either<Failure, List<Lead>>> getLeads(
@@ -190,6 +188,10 @@ class LeadsRepositoryImpl implements LeadsRepository {
           content = data['content'];
         } else if (data is Map && data['leads'] is List) {
           content = data['leads'];
+        } else if (data is Map &&
+            data['leads'] is Map &&
+            data['leads']['content'] is List) {
+          content = data['leads']['content'];
         }
       } else if (body['content'] is List) {
         content = body['content'];
@@ -301,8 +303,56 @@ class LeadsRepositoryImpl implements LeadsRepository {
       }
 
       final hasSearch = searchQuery != null && searchQuery.trim().isNotEmpty;
+      final cleanedSearch = hasSearch ? sanitizeLeadSearchQuery(searchQuery) : '';
+      final hasFilters = filterParams != null && filterParams.hasActiveFilters;
+
+      final mergedStatusIds = <String>[
+        ...?filterParams?.statusIds,
+        if (statusId != null &&
+            statusId.isNotEmpty &&
+            !(filterParams?.statusIds.contains(statusId) ?? false))
+          statusId,
+      ];
+      final filterBodyPayload = <String, dynamic>{
+        'sourceIds': List<String>.from(filterParams?.sourceIds ?? const []),
+        'statusIds': mergedStatusIds,
+        'priorities': List<String>.from(filterParams?.priorities ?? const []),
+        'createdByIds': List<String>.from(filterParams?.createdByIds ?? const []),
+        'assignedToIds': List<String>.from(filterParams?.assignedToIds ?? const []),
+        if (filterParams?.startDate != null && filterParams!.startDate!.isNotEmpty)
+          'startDate': filterParams.startDate,
+        if (filterParams?.endDate != null && filterParams!.endDate!.isNotEmpty)
+          'endDate': filterParams.endDate,
+        'isActive': isActive ?? true,
+        'search': cleanedSearch,
+      };
+      final filterEndpointQuery = <String, dynamic>{
+        'page': page,
+        'size': size,
+      };
+
+      // When Lead List filters are applied, call POST /leads/filter?page=...&size=... directly.
+      if (hasFilters) {
+        final postResponse = await apiClient.post(
+          '$leadsBaseUrl/leads/filter',
+          queryParameters: filterEndpointQuery,
+          data: filterBodyPayload,
+        );
+        final parsedLeads = _extractLeadsFromResponseBody(
+          postResponse.data,
+          postResponse.statusCode,
+        );
+        if (parsedLeads != null) {
+          final enriched = await _enrichSummaryLeads(parsedLeads);
+          return Right(enriched);
+        }
+        throw ApiException(
+          message: (postResponse.data is Map ? postResponse.data['message'] : null) ??
+              'Failed to load filtered leads',
+        );
+      }
+
       if (hasSearch) {
-        final cleanedSearch = sanitizeLeadSearchQuery(searchQuery!);
         if (cleanedSearch.isNotEmpty) {
           queryParameters['search'] = cleanedSearch;
           filterQueryParameters['search'] = cleanedSearch;
@@ -354,41 +404,11 @@ class LeadsRepositoryImpl implements LeadsRepository {
       }
 
       // ── Strategy 2: Use POST /leads/filter (with body payload) ──
-      final bodyPayload = <String, dynamic>{
-        'page': page,
-        'size': size,
-        'sort': 'createdAt,desc',
-      };
-      if (isActive != null) {
-        bodyPayload['isActive'] = isActive;
-      }
-      if (filterParams != null) {
-        bodyPayload.addAll(filterParams.toJson());
-      }
-
-      if (statusId != null && statusId.isNotEmpty) {
-        final existingStatuses = List<String>.from(
-          bodyPayload['statusIds'] ?? [],
-        );
-        if (!existingStatuses.contains(statusId)) {
-          existingStatuses.add(statusId);
-        }
-        bodyPayload['statusIds'] = existingStatuses;
-        bodyPayload['statusId'] = statusId;
-      }
-
-      if (hasSearch) {
-        final cleanedSearch = sanitizeLeadSearchQuery(searchQuery!);
-        if (cleanedSearch.isNotEmpty) {
-          bodyPayload['search'] = cleanedSearch;
-        }
-      }
-
       try {
         final postResponse = await apiClient.post(
           '$leadsBaseUrl/leads/filter',
-          queryParameters: queryParameters,
-          data: bodyPayload,
+          queryParameters: filterEndpointQuery,
+          data: filterBodyPayload,
         );
 
         final parsedLeads = _extractLeadsFromResponseBody(
@@ -574,164 +594,89 @@ class LeadsRepositoryImpl implements LeadsRepository {
     }
   }
 
-  @override
-  Future<Either<Failure, List<StaffUser>>> getStaffDropdown() async {
-    try {
-      final identityBaseUrl = _identityBaseUrl;
-      final response = await apiClient.get('$identityBaseUrl/users/dropdown');
-      final body = response.data;
-      if (body != null &&
-          (body['success'] == true || response.statusCode == 200) &&
-          body['data'] != null) {
-        List<dynamic> content;
-        if (body['data'] is List) {
-          content = body['data'];
-        } else if (body['data'] is Map && body['data']['content'] is List) {
-          content = body['data']['content'];
-        } else {
-          content = [];
-        }
-        final users = content
-            .map((json) => StaffUser.fromJson(json as Map<String, dynamic>))
-            .toList();
-        final sorted = users
-          ..sort(
-            (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
-          );
-        return Right(sorted);
+  List<StaffUser>? _extractDropdownUsers(dynamic body, int? statusCode) {
+    if (body == null) return null;
+    dynamic rawList;
+    if (body is List) {
+      rawList = body;
+    } else if (body is Map) {
+      final ok = body['success'] == true ||
+          body['statusCode'] == 200 ||
+          statusCode == 200;
+      if (!ok) return null;
+      final data = body['data'];
+      if (data is List) {
+        rawList = data;
+      } else if (data is Map) {
+        rawList = data['content'] ??
+            data['users'] ??
+            data['items'] ??
+            data['dropdown'] ??
+            data['list'];
+      } else {
+        rawList = body['content'] ??
+            body['users'] ??
+            body['items'] ??
+            body['dropdown'] ??
+            body['list'];
       }
-      return const Right([]);
-    } on Exception catch (e) {
-      return Left(ErrorHandler.mapExceptionToFailure(e));
     }
+    if (rawList is! List) return null;
+    return rawList
+        .whereType<Map>()
+        .map((j) => StaffUser.fromJson(Map<String, dynamic>.from(j)))
+        .where((u) => u.userId.isNotEmpty)
+        .toList();
   }
 
-  @override
-  Future<Either<Failure, List<StaffUser>>> getStaffUsers({
+  Future<Either<Failure, List<StaffUser>>> _fetchUsersDropdown({
     String? search,
+    bool emptyOnUnauthorized = false,
   }) async {
     try {
       final identityBaseUrl = _identityBaseUrl;
-
-      final queryParameters = <String, dynamic>{'page': 0, 'size': 1000};
-      if (search != null && search.isNotEmpty) {
-        queryParameters['search'] = search;
-      }
-
-      List<StaffUser> filterByOrg(List<StaffUser> list) {
-        final currentOrgId = sl.isRegistered<SharedPreferences>()
-            ? sl<SharedPreferences>().getString('organizationId')
-            : null;
-        if (currentOrgId != null && currentOrgId.isNotEmpty) {
-          final matched = list
-              .where(
-                (u) =>
-                    u.organizationId == null ||
-                    u.organizationId == currentOrgId,
-              )
-              .toList();
-          if (matched.isNotEmpty) return matched;
-        }
-        return list;
-      }
-
-      // 1. Try /identity/users/dropdown
-      try {
-        final query = (search != null && search.isNotEmpty)
-            ? {'search': search}
-            : null;
-        final response = await apiClient.get(
-          '$identityBaseUrl/users/dropdown',
-          queryParameters: query,
-        );
-
-        final body = response.data;
-        if (body != null &&
-            (body['success'] == true || response.statusCode == 200) &&
-            body['data'] != null) {
-          List<dynamic> content;
-          if (body['data'] is List) {
-            content = body['data'];
-          } else if (body['data'] is Map && body['data']['content'] is List) {
-            content = body['data']['content'];
-          } else {
-            content = [];
-          }
-          final users = content
-              .map((json) => StaffUser.fromJson(json))
-              .toList();
-          if (users.isNotEmpty) {
-            final filtered = filterByOrg(users)
-              ..sort(
-                (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
-              );
-            return Right(filtered);
-          }
-        }
-      } catch (_) {}
-
-      // 2. Try /identity/users/staff
-      try {
-        final response = await apiClient.get(
-          '$identityBaseUrl/users/staff',
-          queryParameters: queryParameters,
-        );
-
-        final body = response.data;
-        if (body != null &&
-            (body['success'] == true || response.statusCode == 200) &&
-            body['data'] != null) {
-          List<dynamic> content;
-          if (body['data'] is List) {
-            content = body['data'];
-          } else if (body['data'] is Map && body['data']['content'] is List) {
-            content = body['data']['content'];
-          } else {
-            content = [];
-          }
-          final users = content
-              .map((json) => StaffUser.fromJson(json))
-              .toList();
-          if (users.isNotEmpty) {
-            final filtered = filterByOrg(users)
-              ..sort(
-                (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
-              );
-            return Right(filtered);
-          }
-        }
-      } catch (_) {}
-
-      // 3. Fallback to /identity/users
+      final query = (search != null && search.isNotEmpty)
+          ? {'search': search}
+          : null;
       final response = await apiClient.get(
-        '$identityBaseUrl/users',
-        queryParameters: queryParameters,
+        '$identityBaseUrl/users/dropdown',
+        queryParameters: query,
+        options: Options(receiveTimeout: const Duration(seconds: 25)),
       );
-
-      final body = response.data;
-      if (body != null && body['data'] != null) {
-        List<dynamic> content;
-        if (body['data'] is List) {
-          content = body['data'];
-        } else if (body['data'] is Map && body['data']['content'] is List) {
-          content = body['data']['content'];
-        } else {
-          content = [];
-        }
-        final users = content.map((json) => StaffUser.fromJson(json)).toList();
-        final filtered = filterByOrg(
-          users,
-        )..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-        return Right(filtered);
-      } else {
+      final users = _extractDropdownUsers(response.data, response.statusCode);
+      if (users != null) {
+        users.sort(
+          (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+        );
+        return Right(users);
+      }
+      return const Right([]);
+    } on ApiException catch (e) {
+      if (emptyOnUnauthorized &&
+          (e.statusCode == 403 || e.statusCode == 401)) {
         return const Right([]);
       }
+      return Left(ErrorHandler.mapExceptionToFailure(e));
+    } on DioException catch (e) {
+      if (emptyOnUnauthorized &&
+          (e.response?.statusCode == 403 || e.response?.statusCode == 401)) {
+        return const Right([]);
+      }
+      return Left(ErrorHandler.mapExceptionToFailure(e));
     } on Exception catch (e) {
       return Left(ErrorHandler.mapExceptionToFailure(e));
     } catch (e) {
       return Left(ServerFailure('Error fetching staff users: $e'));
     }
   }
+
+  @override
+  Future<Either<Failure, List<StaffUser>>> getStaffDropdown() =>
+      _fetchUsersDropdown();
+
+  @override
+  Future<Either<Failure, List<StaffUser>>> getStaffUsers({String? search}) =>
+      _fetchUsersDropdown(search: search, emptyOnUnauthorized: true);
 
   @override
   Future<Either<Failure, void>> createLead(
@@ -1631,8 +1576,10 @@ class LeadsRepositoryImpl implements LeadsRepository {
       );
 
       final body = response.data;
-      if (body != null && body is Map<String, dynamic>) {
-        final result = DialpadLeadSearchResult.fromJson(body);
+      if (body is Map) {
+        final result = DialpadLeadSearchResult.fromJson(
+          Map<String, dynamic>.from(body),
+        );
         return Right(result);
       } else {
         return Right(DialpadLeadSearchResult(alreadyMapped: false));
@@ -1644,15 +1591,36 @@ class LeadsRepositoryImpl implements LeadsRepository {
     }
   }
 
-  @override
-  Future<Either<Failure, void>> quickInviteLead(
-    Map<String, dynamic> data,
-  ) async {
+  static String? _extractCreatedLeadId(dynamic body) {
+    if (body is! Map) return null;
+    for (final key in const ['leadId', 'id']) {
+      final top = body[key]?.toString().trim();
+      if (top != null && top.isNotEmpty && top != 'null') return top;
+    }
+    final data = body['data'];
+    if (data is Map) {
+      for (final key in const ['leadId', 'id']) {
+        final val = data[key]?.toString().trim();
+        if (val != null && val.isNotEmpty && val != 'null') return val;
+      }
+    }
+    return null;
+  }
+
+  Future<Either<Failure, String?>> quickInviteLeadReturningId(
+    Map<String, dynamic> data, {
+    Duration sendTimeout = const Duration(seconds: 25),
+    Duration receiveTimeout = const Duration(seconds: 30),
+  }) async {
     try {
       final leadsBaseUrl = _leadsBaseUrl;
       final response = await apiClient.post(
         '$leadsBaseUrl/leads/quick-invite',
         data: data,
+        options: Options(
+          sendTimeout: sendTimeout,
+          receiveTimeout: receiveTimeout,
+        ),
       );
 
       final body = response.data;
@@ -1662,7 +1630,7 @@ class LeadsRepositoryImpl implements LeadsRepository {
               (body['success'] == true ||
                   body['statusCode'] == 200 ||
                   body['statusCode'] == 201))) {
-        return const Right(null);
+        return Right(_extractCreatedLeadId(body));
       } else {
         return Left(
           ServerFailure(body?['message'] ?? 'Failed to send quick invite'),
@@ -1673,6 +1641,14 @@ class LeadsRepositoryImpl implements LeadsRepository {
     } catch (e) {
       return Left(ServerFailure('Error sending quick invite: $e'));
     }
+  }
+
+  @override
+  Future<Either<Failure, void>> quickInviteLead(
+    Map<String, dynamic> data,
+  ) async {
+    final result = await quickInviteLeadReturningId(data);
+    return result.map((_) {});
   }
 
   @override

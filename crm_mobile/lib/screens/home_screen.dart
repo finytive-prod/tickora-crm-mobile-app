@@ -9,6 +9,7 @@ import 'package:crm_mobile/screens/followups/followups_screen.dart';
 import 'package:crm_mobile/screens/calendar/calendar_screen.dart';
 import 'package:crm_mobile/core/services/privilege_service.dart';
 import 'package:crm_mobile/core/services/call_recording_service.dart';
+import 'package:crm_mobile/core/services/oauth_service.dart';
 import 'package:crm_mobile/core/services/auto_call_recording_uploader.dart';
 import 'package:crm_mobile/core/theme/app_colors.dart';
 import 'package:crm_mobile/widgets/call_log_icon.dart';
@@ -43,8 +44,15 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _activatedTabs.add(_currentIndex.clamp(0, _screens.length - 1));
     }
     NavigationService.isLoginScreenActive = false;
+    NavigationService.registerHomeTabSwitcher(changeTabByLabel);
     NavigationService.markAppReady();
+    if (sl.isRegistered<OAuthService>()) {
+      sl<OAuthService>().startSessionMonitor();
+    }
     sl<PrivilegeService>().addListener(_onPrivilegesChanged);
+    if (sl<PrivilegeService>().privileges.isEmpty) {
+      sl<PrivilegeService>().fetchPrivileges();
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkAndRequestStartupPermissions();
       Future.delayed(const Duration(milliseconds: 1200), () {
@@ -86,6 +94,7 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    NavigationService.unregisterHomeTabSwitcher(changeTabByLabel);
     WidgetsBinding.instance.removeObserver(this);
     sl<PrivilegeService>().removeListener(_onPrivilegesChanged);
     super.dispose();
@@ -168,7 +177,7 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primary,
+                backgroundColor: AppColors.buttonPrimary,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
               ),
               onPressed: () async {
@@ -219,7 +228,7 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primary,
+                backgroundColor: AppColors.buttonPrimary,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
               ),
               onPressed: () async {
@@ -270,7 +279,7 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primary,
+                backgroundColor: AppColors.buttonPrimary,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
               ),
               onPressed: () async {
@@ -322,21 +331,16 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final List<BottomNavigationBarItem> nextNavItems = [];
 
     final priv = sl<PrivilegeService>();
-    final bool showAllByDefault = priv.privileges.isEmpty;
 
-    if (showAllByDefault ||
-        priv.hasPrivilege('CALL_READ') ||
-        priv.hasPrivilege('DASHBOARD_READ') ||
-        priv.hasPrivilege('LEAD_READ')) {
-      nextScreens.add(const CallsScreen());
-      nextNavItems.add(const BottomNavigationBarItem(
-        icon: CallLogIcon(color: AppColors.textHint),
-        activeIcon: CallLogIcon(color: AppColors.primary),
-        label: 'Call Logs',
-      ));
-    }
+    // Call Logs does not use a backend privilege yet; visible to all roles.
+    nextScreens.add(const CallsScreen());
+    nextNavItems.add(const BottomNavigationBarItem(
+      icon: CallLogIcon(color: AppColors.textHint),
+      activeIcon: CallLogIcon(color: AppColors.primary),
+      label: 'Call Logs',
+    ));
 
-    if (showAllByDefault || priv.hasPrivilege('LEAD_READ')) {
+    if (priv.hasPrivilege('LEAD_READ')) {
       nextScreens.add(const LeadsScreen());
       nextNavItems.add(const BottomNavigationBarItem(
         icon: Icon(Icons.person_outline),
@@ -345,7 +349,7 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ));
     }
 
-    if (showAllByDefault || priv.hasPrivilege('FOLLOWUP_READ')) {
+    if (priv.hasPrivilege('FOLLOWUP_READ')) {
       nextScreens.add(const FollowUpsScreen());
       nextNavItems.add(const BottomNavigationBarItem(
         icon: Icon(Icons.reply_outlined),
@@ -354,7 +358,7 @@ class HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ));
     }
 
-    if (showAllByDefault || priv.hasPrivilege('CALENDAR_READ')) {
+    if (priv.hasPrivilege('CALENDAR_READ')) {
       nextScreens.add(const CalendarScreen());
       nextNavItems.add(const BottomNavigationBarItem(
         icon: Icon(Icons.calendar_today_outlined),

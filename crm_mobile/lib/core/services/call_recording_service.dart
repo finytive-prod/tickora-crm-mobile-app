@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -10,18 +11,29 @@ import 'package:dartz/dartz.dart';
 import 'package:crm_mobile/core/error/failure.dart';
 import 'package:crm_mobile/blocs/leads_bloc.dart';
 import 'package:crm_mobile/blocs/leads_state.dart';
+import 'package:crm_mobile/core/network/api_constants.dart';
 import 'package:crm_mobile/core/services/auto_call_recording_uploader.dart';
+import 'package:crm_mobile/models/dialpad_lead_search_result.dart';
 
 class CallRecordingService {
   static const MethodChannel _channel = MethodChannel('com.example.crm_mobile/call_recording');
+  static const String _pendingOverlayInvitesKey = 'pending_overlay_quick_invites';
+  static const int _pendingInviteMaxAgeMs = 48 * 60 * 60 * 1000;
   static bool _isOverlayListenerInitialized = false;
   static String? _lastOverlayLookupPhone;
   static DateTime? _lastOverlayLookupTime;
   static Timer? _postCallRetryTimer;
+  static Timer? _pendingQueueRetryTimer;
+  static int _pendingQueueRetryCount = 0;
+  static final Set<String> _inFlightOverlayQuickAddPhones = {};
+  static Future<({bool hasPending, bool flushedAny})>? _inFlightQueueFlush;
 
   static void initializeOverlayListener() {
     if (_isOverlayListenerInitialized) return;
     _isOverlayListenerInitialized = true;
+    if (sl.isRegistered<SharedPreferences>()) {
+      sl<SharedPreferences>().setString('overlay_leads_base_url', ApiUrl.leadService);
+    }
 
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'onCallDetected') {
@@ -85,6 +97,77 @@ class CallRecordingService {
     }).catchError((_) {});
   }
 
+  @visibleForTesting
+  static Map<String, dynamic> resolveOverlayLeadPayload({
+    required String phone,
+    required bool found,
+    required String leadName,
+    required String leadId,
+    required String assignedToName,
+    required String assignedToId,
+    required bool canView,
+    required String currentUserId,
+    required String currentUserName,
+  }) {
+    var displayAssigned = assignedToName.trim();
+    bool isAssignedToMe = false;
+    bool isAssignedToOther = false;
+
+    if (found) {
+      final cleanAssigned = displayAssigned.toLowerCase();
+      final isUnassigned = displayAssigned.isEmpty ||
+          cleanAssigned == 'unassigned' ||
+          cleanAssigned == 'null' ||
+          cleanAssigned == 'n/a' ||
+          cleanAssigned == 'none';
+      final normalizedOwnerName = cleanAssigned.split(' - ').first.trim();
+      final normalizedCurrentName = currentUserName.trim().toLowerCase();
+      final normalizedAssignedId = assignedToId.trim();
+      final normalizedCurrentId = currentUserId.trim();
+
+      if (normalizedAssignedId.isNotEmpty && normalizedCurrentId.isNotEmpty) {
+        if (normalizedAssignedId == normalizedCurrentId) {
+          isAssignedToMe = true;
+        } else {
+          isAssignedToOther = true;
+        }
+      } else if (!isUnassigned || normalizedAssignedId.isNotEmpty) {
+        if (normalizedCurrentName.isNotEmpty &&
+            normalizedOwnerName.isNotEmpty &&
+            normalizedOwnerName == normalizedCurrentName &&
+            canView) {
+          isAssignedToMe = true;
+        } else {
+          isAssignedToOther = true;
+        }
+      } else if (!canView) {
+        isAssignedToOther = true;
+      } else {
+        isAssignedToMe = true;
+      }
+
+      if (!canView && !isAssignedToMe) {
+        isAssignedToOther = true;
+      }
+      if (isAssignedToOther && displayAssigned.isEmpty) {
+        displayAssigned = 'Another Staff';
+      }
+    }
+
+    return {
+      'phoneNumber': phone,
+      'isExisting': found,
+      'leadName': leadName,
+      'leadId': isAssignedToOther && !canView ? '' : leadId,
+      'badgeMessage': isAssignedToOther
+          ? 'ASSIGNED TO ${displayAssigned.toUpperCase()}'
+          : (found ? 'LEAD ALREADY EXISTS' : 'NEW NUMBER'),
+      'assignedToName': displayAssigned,
+      'isAssignedToOther': isAssignedToOther,
+      'isAssignedToMe': isAssignedToMe,
+    };
+  }
+
   static Future<void> _checkLeadAndNotifyOverlay(String phone) async {
     try {
       final cleanDigits = phone.replaceAll(RegExp(r'[^\d]'), '');
@@ -97,8 +180,9 @@ class CallRecordingService {
           now.difference(_lastOverlayLookupTime!).inSeconds < 5) {
         return;
       }
-      _lastOverlayLookupPhone = last10;
-      _lastOverlayLookupTime = now;
+      if (!sl.isRegistered<LeadsRepository>() || !sl.isRegistered<SharedPreferences>()) {
+        return;
+      }
 
       final repo = sl<LeadsRepository>();
 
@@ -107,12 +191,16 @@ class CallRecordingService {
       String leadId = '';
       String assignedToName = '';
       String assignedToId = '';
+      bool canView = true;
       bool hadApiFailure = false;
 
       final queries = <String>[
         if (last10.isNotEmpty) last10,
         if (phone.trim().isNotEmpty && phone.trim() != last10) phone.trim(),
       ];
+
+      String firstNonEmpty(List<String?> values) =>
+          values.map((v) => v?.trim() ?? '').firstWhere((v) => v.isNotEmpty, orElse: () => '');
 
       // 1. Check via searchLeadByNumber (/leads/search/number?phone=...) with deduplicated queries
       for (final q in queries) {
@@ -121,14 +209,18 @@ class CallRecordingService {
           final result = await repo.searchLeadByNumber(q);
           result.fold((_) {
             hadApiFailure = true;
-          }, (data) {
-            if (data.alreadyMapped || (data.leadId != null && data.leadId!.isNotEmpty)) {
+          }, (DialpadLeadSearchResult data) {
+            if (data.alreadyMapped || (data.leadId != null && data.leadId!.trim().isNotEmpty)) {
               found = true;
-              final name = data.name?.trim() ?? '';
-              leadName = name.isNotEmpty ? name : (data.leadNumber ?? 'Existing Lead');
-              leadId = data.leadId ?? '';
-              assignedToName = data.assignedToName?.trim() ?? data.assignedToInfo?.trim() ?? '';
+              leadName = firstNonEmpty([data.name, data.leadNumber, 'Existing Lead']);
+              leadId = data.leadId?.trim() ?? '';
+              assignedToName = firstNonEmpty([
+                data.assignedToName,
+                data.assignedToInfo,
+                data.assignedToRole,
+              ]);
               assignedToId = data.assignedToId?.trim() ?? '';
+              canView = data.canView;
             }
           });
         } catch (_) {
@@ -150,6 +242,7 @@ class CallRecordingService {
                 leadId = l.id;
                 assignedToName = l.ownerUserName?.trim() ?? '';
                 assignedToId = l.ownerUserId?.trim() ?? '';
+                canView = true;
                 break;
               }
             }
@@ -158,76 +251,400 @@ class CallRecordingService {
       }
 
       final prefs = sl<SharedPreferences>();
-      final currentUserId = prefs.getString('userId')?.trim() ?? '';
-      final currentUserName = (prefs.getString('userName')?.trim() ?? '').toLowerCase();
+      final payload = resolveOverlayLeadPayload(
+        phone: phone,
+        found: found,
+        leadName: leadName,
+        leadId: leadId,
+        assignedToName: assignedToName,
+        assignedToId: assignedToId,
+        canView: canView,
+        currentUserId: prefs.getString('userId')?.trim() ?? '',
+        currentUserName: prefs.getString('userName')?.trim() ?? '',
+      );
 
-      bool isAssigned = false;
-      bool isAssignedToMe = false;
-      bool isAssignedToOther = false;
-
-      if (found) {
-        final cleanAssigned = assignedToName.toLowerCase();
-        final isUnassigned = assignedToName.isEmpty ||
-            cleanAssigned == 'unassigned' ||
-            cleanAssigned == 'null' ||
-            cleanAssigned == 'n/a' ||
-            cleanAssigned == 'none';
-
-        if (!isUnassigned || assignedToId.isNotEmpty) {
-          isAssigned = true;
-          if ((currentUserId.isNotEmpty && assignedToId.isNotEmpty && currentUserId == assignedToId) ||
-              (currentUserName.isNotEmpty && cleanAssigned.isNotEmpty && (cleanAssigned == currentUserName || cleanAssigned.contains(currentUserName) || currentUserName.contains(cleanAssigned)))) {
-            isAssignedToMe = true;
-          } else {
-            isAssignedToOther = true;
-          }
-        } else {
-          // Lead exists in CRM but unassigned
-          isAssignedToMe = true;
-        }
+      if (found || !hadApiFailure) {
+        _lastOverlayLookupPhone = last10;
+        _lastOverlayLookupTime = DateTime.now();
       }
 
-      debugPrint('[OverlayLeadCheck] phone=$phone, found=$found, isAssigned=$isAssigned, isOther=$isAssignedToOther, assignedTo=$assignedToName, leadName=$leadName, leadId=$leadId');
-
-      await _channel.invokeMethod('updateFloatingCardLeadInfo', {
-        'phoneNumber': phone,
-        'isExisting': found,
-        'leadName': leadName,
-        'leadId': leadId,
-        'badgeMessage': isAssignedToOther
-            ? 'ASSIGNED TO ${assignedToName.toUpperCase()}'
-            : (found ? 'LEAD ALREADY EXISTS' : 'NEW NUMBER'),
-        'assignedToName': assignedToName,
-        'isAssignedToOther': isAssignedToOther,
-        'isAssignedToMe': isAssignedToMe,
-      });
+      debugPrint('[OverlayLeadCheck] $payload');
+      await _channel.invokeMethod('updateFloatingCardLeadInfo', payload);
     } catch (e) {
       debugPrint('Error checking lead in overlay: $e');
     }
   }
 
-  static Future<void> _performQuickAddLeadFromOverlay(String phone) async {
+  static String _normalizeLast10(String phone) {
+    final digits = phone.replaceAll(RegExp(r'[^\d]'), '');
+    if (digits.length >= 10) return digits.substring(digits.length - 10);
+    return digits;
+  }
+
+  static Future<SharedPreferences?> _getPrefs() async {
     try {
-      final cleanDigits = phone.replaceAll(RegExp(r'[^\d]'), '');
-      if (cleanDigits.length < 5) {
-        debugPrint('[QuickAdd] Phone number invalid: $phone');
-        await _channel.invokeMethod('updateFloatingCardLeadInfo', {
-          'phoneNumber': phone,
-          'isExisting': false,
-          'leadName': 'Unknown Caller',
-          'leadId': '',
-          'badgeMessage': 'INVALID NUMBER',
+      return sl.isRegistered<SharedPreferences>()
+          ? sl<SharedPreferences>()
+          : await SharedPreferences.getInstance();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> _readPendingOverlayInvites(
+    SharedPreferences prefs, {
+    bool reload = false,
+  }) async {
+    if (reload) {
+      try {
+        await prefs.reload();
+      } catch (_) {}
+    }
+    final raw = prefs.getString(_pendingOverlayInvitesKey);
+    if (raw == null || raw.trim().isEmpty) return [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return [];
+      final now = DateTime.now().millisecondsSinceEpoch;
+      return decoded
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .where((item) {
+            final phone = item['phoneNumber']?.toString() ?? '';
+            final ts = (item['callStartTimestamp'] as num?)?.toInt() ?? 0;
+            return _normalizeLast10(phone).length >= 5 &&
+                (ts <= 0 || (now - ts) <= _pendingInviteMaxAgeMs);
+          })
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  static Future<void> _writePendingOverlayInvites(
+    SharedPreferences prefs,
+    List<Map<String, dynamic>> items,
+  ) async {
+    if (items.isEmpty) {
+      await prefs.remove(_pendingOverlayInvitesKey);
+    } else {
+      await prefs.setString(_pendingOverlayInvitesKey, jsonEncode(items));
+    }
+  }
+
+  static Future<void> _upsertPendingOverlayInvite(
+    SharedPreferences prefs,
+    Map<String, dynamic> entry,
+  ) async {
+    final key = _normalizeLast10(entry['phoneNumber']?.toString() ?? '');
+    if (key.length < 5) return;
+    final items = await _readPendingOverlayInvites(prefs);
+    items.removeWhere(
+      (item) => _normalizeLast10(item['phoneNumber']?.toString() ?? '') == key,
+    );
+    items.add(entry);
+    await _writePendingOverlayInvites(prefs, items);
+  }
+
+  static Future<void> _removePendingOverlayInvite(
+    SharedPreferences prefs,
+    String phone,
+  ) async {
+    final key = _normalizeLast10(phone);
+    if (key.isEmpty) return;
+    final items = await _readPendingOverlayInvites(prefs);
+    final before = items.length;
+    items.removeWhere(
+      (item) => _normalizeLast10(item['phoneNumber']?.toString() ?? '') == key,
+    );
+    if (items.length != before) {
+      await _writePendingOverlayInvites(prefs, items);
+    }
+  }
+
+  static bool _isAlreadyExistsFailure(String message) {
+    final lower = message.toLowerCase();
+    return lower.contains('already') ||
+        lower.contains('exist') ||
+        lower.contains('duplicate') ||
+        lower.contains('409');
+  }
+
+  static bool _isNonRetryableClientError(String message) {
+    final lower = message.toLowerCase();
+    return lower.contains('400') ||
+        lower.contains('401') ||
+        lower.contains('403') ||
+        lower.contains('404') ||
+        lower.contains('422') ||
+        lower.contains('unauthorized') ||
+        lower.contains('forbidden') ||
+        lower.contains('validation') ||
+        lower.contains('invalid phone') ||
+        lower.contains('invalid number');
+  }
+
+  static Future<({
+    bool succeeded,
+    bool retryable,
+    String? leadId,
+    DialpadLeadSearchResult? existingMatch,
+    String? errorMessage,
+  })> _submitOrResolveQuickAdd({
+    required LeadsRepository repo,
+    required Map<String, dynamic> payload,
+    required String phoneToSave,
+    Duration inviteTimeout = const Duration(seconds: 30),
+    Duration lookupTimeout = const Duration(seconds: 10),
+  }) async {
+    final inviteFuture = repo is LeadsRepositoryImpl
+        ? repo.quickInviteLeadReturningId(
+            payload,
+            sendTimeout: inviteTimeout,
+            receiveTimeout: inviteTimeout,
+          )
+        : repo
+            .quickInviteLead(payload)
+            .then((r) => r.map((_) => null as String?));
+
+    final result = await inviteFuture.timeout(
+      inviteTimeout,
+      onTimeout: () => Left(ServerFailure('Quick add timed out')),
+    );
+
+    String? resolvedId;
+    bool inviteSucceeded = false;
+    bool retryable = true;
+    String? errMsg;
+    DialpadLeadSearchResult? existingMatch;
+
+    result.fold(
+      (failure) {
+        errMsg = failure.message;
+        if (_isAlreadyExistsFailure(failure.message)) {
+          inviteSucceeded = true;
+          retryable = false;
+        } else {
+          retryable = !_isNonRetryableClientError(failure.message);
+        }
+      },
+      (createdId) {
+        inviteSucceeded = true;
+        retryable = false;
+        if (createdId != null && createdId.trim().isNotEmpty) {
+          resolvedId = createdId.trim();
+        }
+      },
+    );
+
+    if (!inviteSucceeded) {
+      return (
+        succeeded: false,
+        retryable: retryable,
+        leadId: null,
+        existingMatch: null,
+        errorMessage: errMsg,
+      );
+    }
+
+    AutoCallRecordingUploader.invalidatePhoneLookupCache(phoneToSave);
+
+    if (resolvedId == null || resolvedId!.isEmpty) {
+      try {
+        final searchRes = await repo.searchLeadByNumber(phoneToSave).timeout(
+          lookupTimeout,
+          onTimeout: () => Left(ServerFailure('Search timed out')),
+        );
+        searchRes.fold((_) {}, (r) {
+          if (r.alreadyMapped ||
+              (r.leadId != null && r.leadId!.trim().isNotEmpty)) {
+            resolvedId = r.leadId?.trim();
+            existingMatch = r;
+          }
         });
-        return;
+      } catch (_) {}
+    }
+
+    return (
+      succeeded: true,
+      retryable: false,
+      leadId: resolvedId,
+      existingMatch: existingMatch,
+      errorMessage: null,
+    );
+  }
+
+  static void _schedulePendingQuickAddRetry() {
+    if (_pendingQueueRetryTimer?.isActive ?? false) return;
+    if (_pendingQueueRetryCount >= 6) return;
+    final delaySec = 15 * (_pendingQueueRetryCount + 1);
+    _pendingQueueRetryCount++;
+    _pendingQueueRetryTimer = Timer(Duration(seconds: delaySec), () {
+      AutoCallRecordingUploader.syncRecentCallsIfAvailable(force: true);
+    });
+  }
+
+  static Future<({bool hasPending, bool flushedAny})>
+      flushPendingOverlayQuickInvites() {
+    final inFlight = _inFlightQueueFlush;
+    if (inFlight != null) return inFlight;
+    final future = _flushPendingOverlayQuickInvitesInternal()
+        .whenComplete(() => _inFlightQueueFlush = null);
+    _inFlightQueueFlush = future;
+    return future;
+  }
+
+  static Future<({bool hasPending, bool flushedAny})>
+      _flushPendingOverlayQuickInvitesInternal() async {
+    if (!sl.isRegistered<LeadsRepository>()) {
+      return (hasPending: false, flushedAny: false);
+    }
+    final prefs = await _getPrefs();
+    if (prefs == null) return (hasPending: false, flushedAny: false);
+
+    final pending = await _readPendingOverlayInvites(prefs, reload: true);
+    if (pending.isEmpty) {
+      _pendingQueueRetryCount = 0;
+      return (hasPending: false, flushedAny: false);
+    }
+
+    final repo = sl<LeadsRepository>();
+    var flushedAny = false;
+    var stillHasPending = false;
+
+    for (final item in pending) {
+      final phone = item['phoneNumber']?.toString() ?? '';
+      final phoneToSave = _normalizeLast10(phone);
+      if (phoneToSave.length < 5) {
+        await _removePendingOverlayInvite(prefs, phone);
+        continue;
+      }
+      if (_inFlightOverlayQuickAddPhones.contains(phoneToSave)) {
+        stillHasPending = true;
+        continue;
       }
 
-      final prefs = sl<SharedPreferences>();
-      final currentUserId = prefs.getString('userId');
+      String? leadId;
+      var resolvedFromServer = false;
+      try {
+        final searchRes = await repo.searchLeadByNumber(phoneToSave).timeout(
+          const Duration(seconds: 10),
+          onTimeout: () => Left(ServerFailure('Search timed out')),
+        );
+        searchRes.fold((_) {}, (r) {
+          if (r.alreadyMapped && r.leadId != null && r.leadId!.trim().isNotEmpty) {
+            leadId = r.leadId!.trim();
+            resolvedFromServer = true;
+          }
+        });
+      } catch (_) {}
 
-      // Use clean 10-digit number if length >= 10, else cleanDigits
-      final phoneToSave = cleanDigits.length >= 10
-          ? cleanDigits.substring(cleanDigits.length - 10)
-          : cleanDigits;
+      var failedRetryable = false;
+      var failedFatal = false;
+
+      if (!resolvedFromServer && item['leadCreated'] != true) {
+        final payload = <String, dynamic>{
+          'phone': phoneToSave,
+          'mobile': phoneToSave,
+          'mobileNumber': phoneToSave,
+          'firstName': 'quick call user',
+          'name': 'quick call user',
+        };
+        final assignedTo = item['assignedTo']?.toString().trim();
+        if (assignedTo != null && assignedTo.isNotEmpty) {
+          payload['assignedTo'] = assignedTo;
+          payload['ownerUserId'] = assignedTo;
+        }
+        final statusId = item['leadStatusId']?.toString().trim();
+        if (statusId != null && statusId.isNotEmpty) {
+          payload['leadStatusId'] = statusId;
+          payload['statusId'] = statusId;
+        }
+
+        final res = await _submitOrResolveQuickAdd(
+          repo: repo,
+          payload: payload,
+          phoneToSave: phoneToSave,
+        );
+        if (res.succeeded) {
+          leadId = res.leadId;
+          if (leadId == null || leadId!.isEmpty) {
+            await _upsertPendingOverlayInvite(prefs, {
+              ...item,
+              'leadCreated': true,
+            });
+            failedRetryable = true;
+          }
+        } else if (res.retryable) {
+          failedRetryable = true;
+        } else {
+          failedFatal = true;
+        }
+      } else if (!resolvedFromServer && item['leadCreated'] == true) {
+        failedRetryable = true;
+      }
+
+      if (leadId != null && leadId!.isNotEmpty) {
+        AutoCallRecordingUploader.invalidatePhoneLookupCache(phoneToSave);
+        AutoCallRecordingUploader.registerLeadPhones(
+          leadId: leadId!,
+          primaryPhone: phoneToSave,
+        );
+        await _removePendingOverlayInvite(prefs, phoneToSave);
+        flushedAny = true;
+        debugPrint('[QuickAddQueue] Flushed $phoneToSave -> leadId=$leadId');
+      } else if (failedFatal) {
+        await _removePendingOverlayInvite(prefs, phoneToSave);
+      } else if (failedRetryable) {
+        stillHasPending = true;
+      }
+    }
+
+    if (stillHasPending) {
+      _schedulePendingQuickAddRetry();
+    } else {
+      _pendingQueueRetryCount = 0;
+      _pendingQueueRetryTimer?.cancel();
+      _pendingQueueRetryTimer = null;
+    }
+
+    return (hasPending: stillHasPending, flushedAny: flushedAny);
+  }
+
+  @visibleForTesting
+  static void resetOverlayQueueStateForTesting() {
+    _inFlightOverlayQuickAddPhones.clear();
+    _inFlightQueueFlush = null;
+    _pendingQueueRetryTimer?.cancel();
+    _pendingQueueRetryTimer = null;
+    _postCallRetryTimer?.cancel();
+    _postCallRetryTimer = null;
+    _pendingQueueRetryCount = 0;
+    _lastOverlayLookupPhone = null;
+    _lastOverlayLookupTime = null;
+  }
+
+  static Future<void> _performQuickAddLeadFromOverlay(String phone) async {
+    final cleanDigits = phone.replaceAll(RegExp(r'[^\d]'), '');
+    if (cleanDigits.length < 5) {
+      debugPrint('[QuickAdd] Phone number invalid: $phone');
+      await _channel.invokeMethod('updateFloatingCardLeadInfo', {
+        'phoneNumber': phone,
+        'isExisting': false,
+        'leadName': 'Unknown Caller',
+        'leadId': '',
+        'badgeMessage': 'INVALID NUMBER',
+      });
+      return;
+    }
+
+    final phoneToSave = _normalizeLast10(phone);
+    _inFlightOverlayQuickAddPhones.add(phoneToSave);
+
+    try {
+      final prefs = await _getPrefs();
+      final currentUserId = prefs?.getString('userId')?.trim();
+      final currentUserName = prefs?.getString('userName')?.trim() ?? '';
 
       final Map<String, dynamic> payload = {
         'phone': phoneToSave,
@@ -242,6 +659,7 @@ class CallRecordingService {
         payload['ownerUserId'] = currentUserId;
       }
 
+      String? defaultStatusId;
       // Check if LeadsBloc has default status already cached
       if (sl.isRegistered<LeadsBloc>()) {
         final state = sl<LeadsBloc>().state;
@@ -250,75 +668,123 @@ class CallRecordingService {
             (s) => s.isDefault == true,
             orElse: () => state.statuses.first,
           );
+          defaultStatusId = def.id;
           payload['leadStatusId'] = def.id;
           payload['statusId'] = def.id;
         }
       }
 
+      final queueEntry = <String, dynamic>{
+        'phoneNumber': phoneToSave,
+        'assignedTo': currentUserId ?? '',
+        'leadStatusId': defaultStatusId ?? '',
+        'callStartTimestamp': DateTime.now().millisecondsSinceEpoch,
+        'leadCreated': false,
+      };
+      if (prefs != null) {
+        await _upsertPendingOverlayInvite(prefs, queueEntry);
+      }
+
       final repo = sl<LeadsRepository>();
-      final result = await repo.quickInviteLead(payload).timeout(
-        const Duration(seconds: 10),
-        onTimeout: () => Left(ServerFailure('Quick add timed out')),
+      final res = await _submitOrResolveQuickAdd(
+        repo: repo,
+        payload: payload,
+        phoneToSave: phoneToSave,
       );
 
-      await result.fold(
-        (failure) async {
-          debugPrint('[QuickAdd] Failed: ${failure.message}');
-          await _channel.invokeMethod('updateFloatingCardLeadInfo', {
-            'phoneNumber': phone,
-            'isExisting': false,
-            'leadName': 'Unknown Lead',
-            'leadId': '',
-            'badgeMessage': 'ADD FAILED - RETRY',
+      if (res.succeeded) {
+        final newLeadId = res.leadId ?? '';
+        debugPrint('[QuickAdd] Success for $phoneToSave (leadId=$newLeadId)');
+
+        if (newLeadId.isNotEmpty) {
+          if (prefs != null) {
+            await _removePendingOverlayInvite(prefs, phoneToSave);
+          }
+          AutoCallRecordingUploader.registerLeadPhones(
+            leadId: newLeadId,
+            primaryPhone: phoneToSave,
+          );
+        } else if (prefs != null) {
+          await _upsertPendingOverlayInvite(prefs, {
+            ...queueEntry,
+            'leadCreated': true,
           });
-        },
-        (_) async {
-          debugPrint('[QuickAdd] Success for $phoneToSave');
-          AutoCallRecordingUploader.invalidatePhoneLookupCache(phoneToSave);
+          _schedulePendingQuickAddRetry();
+        }
 
-          String newLeadId = '';
-          try {
-            final searchRes = await repo.searchLeadByNumber(phoneToSave).timeout(
-              const Duration(seconds: 4),
-              onTimeout: () => Left(ServerFailure('Search timed out')),
-            );
-            searchRes.fold((_) {}, (r) {
-              if (r.alreadyMapped && r.leadId != null && r.leadId!.isNotEmpty) {
-                newLeadId = r.leadId!;
-              }
-            });
-          } catch (_) {}
-
-          // Update overlay floating card to existing lead state
+        if (res.existingMatch != null) {
+          final m = res.existingMatch!;
+          final cardPayload = resolveOverlayLeadPayload(
+            phone: phone,
+            found: true,
+            leadName: (m.name?.trim().isNotEmpty ?? false)
+                ? m.name!.trim()
+                : 'quick call user',
+            leadId: newLeadId,
+            assignedToName: m.assignedToName ?? m.assignedToInfo ?? '',
+            assignedToId: m.assignedToId ?? '',
+            canView: m.canView,
+            currentUserId: currentUserId ?? '',
+            currentUserName: currentUserName,
+          );
+          await _channel.invokeMethod('updateFloatingCardLeadInfo', cardPayload);
+        } else {
           await _channel.invokeMethod('updateFloatingCardLeadInfo', {
             'phoneNumber': phone,
             'isExisting': true,
             'leadName': 'quick call user',
             'leadId': newLeadId,
             'badgeMessage': 'LEAD ALREADY EXISTS',
+            'assignedToName': 'You',
+            'isAssignedToOther': false,
+            'isAssignedToMe': true,
           });
+        }
 
-          // Start tracking call recording for this new lead
-          if (newLeadId.isNotEmpty) {
-            await AutoCallRecordingUploader.trackCurrentCallForLead(
-              leadId: newLeadId,
-              phoneNumber: phoneToSave,
-              leadName: 'quick call user',
-            );
-          }
-        },
-      );
+        if (newLeadId.isNotEmpty) {
+          await AutoCallRecordingUploader.trackCurrentCallForLead(
+            leadId: newLeadId,
+            phoneNumber: phoneToSave,
+            leadName: 'quick call user',
+          );
+        }
+      } else if (res.retryable) {
+        debugPrint('[QuickAdd] Slow/offline (${res.errorMessage}); queued $phoneToSave');
+        _schedulePendingQuickAddRetry();
+        await _channel.invokeMethod('updateFloatingCardLeadInfo', {
+          'phoneNumber': phone,
+          'isExisting': false,
+          'leadName': 'Unknown Caller',
+          'leadId': '',
+          'badgeMessage': 'QUEUED - WILL SYNC',
+        });
+      } else {
+        debugPrint('[QuickAdd] Rejected: ${res.errorMessage}');
+        if (prefs != null) {
+          await _removePendingOverlayInvite(prefs, phoneToSave);
+        }
+        await _channel.invokeMethod('updateFloatingCardLeadInfo', {
+          'phoneNumber': phone,
+          'isExisting': false,
+          'leadName': 'Unknown Lead',
+          'leadId': '',
+          'badgeMessage': 'ADD FAILED - RETRY',
+        });
+      }
     } catch (e) {
       debugPrint('[QuickAdd] Error in _performQuickAddLeadFromOverlay: $e');
+      _schedulePendingQuickAddRetry();
       try {
         await _channel.invokeMethod('updateFloatingCardLeadInfo', {
           'phoneNumber': phone,
           'isExisting': false,
           'leadName': 'Unknown Caller',
           'leadId': '',
-          'badgeMessage': 'ADD FAILED',
+          'badgeMessage': 'QUEUED - WILL SYNC',
         });
       } catch (_) {}
+    } finally {
+      _inFlightOverlayQuickAddPhones.remove(phoneToSave);
     }
   }
 

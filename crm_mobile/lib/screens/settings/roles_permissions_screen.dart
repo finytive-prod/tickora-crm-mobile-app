@@ -328,7 +328,7 @@ class _RolesPermissionsViewState extends State<RolesPermissionsView> {
                   icon: const Icon(Icons.add, size: 18),
                   label: const Text('Create new role'),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.primary,
+                    backgroundColor: AppColors.buttonPrimary,
                     foregroundColor: Colors.white,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                     padding: const EdgeInsets.symmetric(vertical: 12),
@@ -605,7 +605,7 @@ class _RolesPermissionsViewState extends State<RolesPermissionsView> {
                 icon: const Icon(Icons.check, size: 16),
                 label: const Text('Save Changes'),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primary,
+                  backgroundColor: AppColors.buttonPrimary,
                   foregroundColor: Colors.white,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -1134,7 +1134,7 @@ class _RoleFormRightPanelState extends State<RoleFormRightPanel> {
                             icon: const Icon(Icons.check, size: 18),
                             label: Text(_isEditing ? 'Update Role' : 'Save Role'),
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: AppColors.primary,
+                              backgroundColor: AppColors.buttonPrimary,
                               foregroundColor: Colors.white,
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                               padding: const EdgeInsets.symmetric(vertical: 14),

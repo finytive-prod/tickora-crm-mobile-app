@@ -7,6 +7,7 @@ import 'package:crm_mobile/blocs/settings_event.dart';
 import 'package:crm_mobile/blocs/settings_state.dart';
 import 'package:crm_mobile/injection/injection.dart';
 import 'package:crm_mobile/widgets/spinning_logo.dart';
+import 'package:crm_mobile/widgets/confirmation_dialog.dart';
 import 'package:crm_mobile/widgets/custom_text_field.dart';
 import 'package:crm_mobile/widgets/custom_dropdown_field.dart';
 import 'package:crm_mobile/core/utils/form_validator_utils.dart';
@@ -76,6 +77,28 @@ class _LeadSourcesViewState extends State<LeadSourcesView> {
     context.read<SettingsBloc>().add(DeleteLeadSource(source.id));
   }
 
+  void _confirmReactivateSource(BuildContext context, LeadSource source) {
+    if (_isLocalLoading) return;
+    final bloc = context.read<SettingsBloc>();
+    ConfirmationDialog.show(
+      context,
+      title: 'Reactivate Lead Source',
+      message: 'Are you sure you want to reactivate "${source.name}"?',
+      confirmLabel: 'Reactivate',
+      isDestructive: false,
+      onConfirm: () {
+        bloc.add(
+          UpdateLeadSource(source.id, {
+            'name': source.name,
+            'category': source.category,
+            'description': source.description,
+            'active': true,
+          }),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return BlocConsumer<SettingsBloc, SettingsState>(
@@ -103,6 +126,15 @@ class _LeadSourcesViewState extends State<LeadSourcesView> {
             _selectedCategory = _categories.first;
           }
           _isEnabled = true;
+          context.read<SettingsBloc>().add(FetchLeadSources());
+        } else if (state is LeadSourceUpdated) {
+          _isLocalLoading = false;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Lead source reactivated successfully!'),
+              backgroundColor: Colors.green,
+            ),
+          );
           context.read<SettingsBloc>().add(FetchLeadSources());
         } else if (state is LeadSourceDeleted) {
           _isLocalLoading = false;
@@ -231,105 +263,124 @@ class _LeadSourcesViewState extends State<LeadSourcesView> {
 
                               return Container(
                                 margin: const EdgeInsets.only(bottom: 8.0),
-                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                                 decoration: BoxDecoration(
                                   color: Colors.white,
                                   borderRadius: BorderRadius.circular(12),
                                   border: Border.all(color: AppColors.borderEnabled),
                                 ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Expanded(
-                                          child: Wrap(
-                                            crossAxisAlignment: WrapCrossAlignment.center,
-                                            spacing: 8,
-                                            runSpacing: 4,
+                                child: Material(
+                                  color: Colors.transparent,
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(12),
+                                    onTap: !source.active && !_isLocalLoading
+                                        ? () => _confirmReactivateSource(context, source)
+                                        : null,
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
                                             children: [
-                                              Text(
-                                                source.name,
-                                                style: const TextStyle(
-                                                  fontWeight: FontWeight.bold,
-                                                  fontSize: 15,
-                                                  color: AppColors.textPrimary,
+                                              Expanded(
+                                                child: Wrap(
+                                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                                  spacing: 8,
+                                                  runSpacing: 4,
+                                                  children: [
+                                                    Text(
+                                                      source.name,
+                                                      style: const TextStyle(
+                                                        fontWeight: FontWeight.bold,
+                                                        fontSize: 15,
+                                                        color: AppColors.textPrimary,
+                                                      ),
+                                                    ),
+                                                    if (hasCategory)
+                                                      Container(
+                                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                        decoration: BoxDecoration(
+                                                          color: AppColors.secondary,
+                                                          borderRadius: BorderRadius.circular(4),
+                                                          border: Border.all(color: AppColors.borderEnabled),
+                                                        ),
+                                                        child: Text(
+                                                          cleanCategory,
+                                                          style: const TextStyle(
+                                                            color: AppColors.textSecondary,
+                                                            fontSize: 10,
+                                                            fontWeight: FontWeight.w600,
+                                                            letterSpacing: 0.3,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                  ],
                                                 ),
                                               ),
-                                              if (hasCategory)
-                                                Container(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                              const SizedBox(width: 8),
+                                              // Active / Inactive status badge
+                                              InkWell(
+                                                borderRadius: BorderRadius.circular(10),
+                                                onTap: !source.active && !_isLocalLoading
+                                                    ? () => _confirmReactivateSource(context, source)
+                                                    : null,
+                                                child: Container(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                                                   decoration: BoxDecoration(
-                                                    color: AppColors.secondary,
-                                                    borderRadius: BorderRadius.circular(4),
-                                                    border: Border.all(color: AppColors.borderEnabled),
-                                                  ),
-                                                  child: Text(
-                                                    cleanCategory,
-                                                    style: const TextStyle(
-                                                      color: AppColors.textSecondary,
-                                                      fontSize: 10,
-                                                      fontWeight: FontWeight.w600,
-                                                      letterSpacing: 0.3,
+                                                    color: source.active ? const Color(0xFFECFDF5) : AppColors.secondary,
+                                                    borderRadius: BorderRadius.circular(10),
+                                                    border: Border.all(
+                                                      color: source.active ? const Color(0xFFA7F3D0) : AppColors.borderEnabled,
                                                     ),
                                                   ),
+                                                  child: Row(
+                                                    mainAxisSize: MainAxisSize.min,
+                                                    children: [
+                                                      CircleAvatar(
+                                                        radius: 3,
+                                                        backgroundColor: source.active ? const Color(0xFF059669) : AppColors.primary,
+                                                      ),
+                                                      const SizedBox(width: 4),
+                                                      Text(
+                                                        source.active ? 'Active' : 'Inactive',
+                                                        style: TextStyle(
+                                                          fontSize: 10,
+                                                          fontWeight: FontWeight.w600,
+                                                          color: source.active ? const Color(0xFF047857) : AppColors.primary,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
                                                 ),
+                                              ),
+                                              if (source.active) ...[
+                                                const SizedBox(width: 8),
+                                                InkWell(
+                                                  onTap: _isLocalLoading ? null : () => _deleteSource(context, source),
+                                                  borderRadius: BorderRadius.circular(4),
+                                                  child: const Padding(
+                                                    padding: EdgeInsets.all(4),
+                                                    child: Icon(Icons.delete_outline, color: AppColors.primary, size: 18),
+                                                  ),
+                                                ),
+                                              ],
                                             ],
                                           ),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        // Active status badge
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                          decoration: BoxDecoration(
-                                            color: source.active ? const Color(0xFFECFDF5) : AppColors.secondary,
-                                            borderRadius: BorderRadius.circular(10),
-                                            border: Border.all(
-                                              color: source.active ? const Color(0xFFA7F3D0) : AppColors.borderEnabled,
+                                          if (hasDescription) ...[
+                                            const SizedBox(height: 6),
+                                            Text(
+                                              cleanDesc,
+                                              style: const TextStyle(
+                                                color: AppColors.textSecondary,
+                                                fontSize: 12,
+                                                height: 1.3,
+                                              ),
                                             ),
-                                          ),
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              CircleAvatar(
-                                                radius: 3,
-                                                backgroundColor: source.active ? const Color(0xFF059669) : AppColors.primary,
-                                              ),
-                                              const SizedBox(width: 4),
-                                              Text(
-                                                source.active ? 'Active' : 'Inactive',
-                                                style: TextStyle(
-                                                  fontSize: 10,
-                                                  fontWeight: FontWeight.w600,
-                                                  color: source.active ? const Color(0xFF047857) : AppColors.primary,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        InkWell(
-                                          onTap: _isLocalLoading ? null : () => _deleteSource(context, source),
-                                          borderRadius: BorderRadius.circular(4),
-                                          child: const Padding(
-                                            padding: EdgeInsets.all(4),
-                                            child: Icon(Icons.delete_outline, color: AppColors.primary, size: 18),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    if (hasDescription) ...[
-                                      const SizedBox(height: 6),
-                                      Text(
-                                        cleanDesc,
-                                        style: const TextStyle(
-                                          color: AppColors.textSecondary,
-                                          fontSize: 12,
-                                          height: 1.3,
-                                        ),
+                                          ],
+                                        ],
                                       ),
-                                    ],
-                                  ],
+                                    ),
+                                  ),
                                 ),
                               );
                             },
@@ -412,47 +463,6 @@ class _LeadSourcesViewState extends State<LeadSourcesView> {
                                 ),
                                 const SizedBox(height: 12),
 
-                                // Enable checkbox
-                                InkWell(
-                                  onTap: _isLocalLoading
-                                      ? null
-                                      : () {
-                                          setState(() {
-                                            _isEnabled = !_isEnabled;
-                                          });
-                                        },
-                                  borderRadius: BorderRadius.circular(4),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(vertical: 4),
-                                    child: Row(
-                                      children: [
-                                        SizedBox(
-                                          height: 20,
-                                          width: 20,
-                                          child: Checkbox(
-                                            value: _isEnabled,
-                                            activeColor: AppColors.primary,
-                                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-                                            onChanged: _isLocalLoading
-                                                ? null
-                                                : (val) {
-                                                    setState(() {
-                                                      _isEnabled = val ?? true;
-                                                    });
-                                                  },
-                                          ),
-                                        ),
-                                        const SizedBox(width: 10),
-                                        const Text(
-                                          'Enable source for selection',
-                                          style: TextStyle(fontSize: 13, color: AppColors.textLabel, fontWeight: FontWeight.w500),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 16),
-
                                 // Create Source Button
                                 SizedBox(
                                   width: double.infinity,
@@ -461,7 +471,7 @@ class _LeadSourcesViewState extends State<LeadSourcesView> {
                                     icon: const Icon(Icons.check, size: 18),
                                     label: const Text('Create Source'),
                                     style: ElevatedButton.styleFrom(
-                                      backgroundColor: AppColors.primary,
+                                      backgroundColor: AppColors.buttonPrimary,
                                       foregroundColor: Colors.white,
                                       elevation: 0,
                                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),

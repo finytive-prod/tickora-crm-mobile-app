@@ -3,7 +3,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
+import 'package:crm_mobile/core/network/error_handler.dart';
 import 'package:crm_mobile/core/theme/app_colors.dart';
+import 'package:crm_mobile/widgets/poor_internet_widget.dart';
+import 'package:crm_mobile/widgets/server_error_503_widget.dart';
 import 'package:crm_mobile/widgets/spinning_logo.dart';
 import 'package:crm_mobile/injection/injection.dart';
 import 'package:crm_mobile/blocs/leads_bloc.dart';
@@ -69,10 +72,10 @@ class _LeadDetailsViewState extends State<LeadDetailsView>
   int _activeTabIndex = 0;
   final List<String> _tabs = [
     'Overview',
-    'Follow-up',
-    'Activities',
     'Call Logs',
     'Documents',
+    'Follow-up',
+    'Activities',
   ];
   FollowUp? _leadFollowUp;
   List<FollowUp> _allLeadFollowUps = [];
@@ -837,51 +840,54 @@ class _LeadDetailsViewState extends State<LeadDetailsView>
                           }
                         },
                       ),
-                    PopupMenuButton<String>(
-                      icon: const Icon(
-                        Icons.more_vert,
-                        color: AppColors.textPrimary,
-                      ),
-                      tooltip: 'More options',
-                      onSelected: (value) async {
-                        if (value == 'toggle_status' && effectiveLead != null) {
-                          final isDeactivating = widget.isActive;
-                          final action = isDeactivating
-                              ? 'Deactivate'
-                              : 'Activate';
-                          final leadName =
-                              '${effectiveLead.firstName} ${effectiveLead.lastName}'
-                                  .trim();
-                          final confirmed = await ConfirmationDialog.show(
-                            context,
-                            title: '$action Lead',
-                            message:
-                                'Are you sure you want to ${action.toLowerCase()}${leadName.isNotEmpty ? ' $leadName' : ' this lead'}?',
-                            confirmLabel: action,
-                            isDestructive: isDeactivating,
-                          );
-
-                          if (confirmed == true && context.mounted) {
-                            context.read<LeadsBloc>().add(
-                              UpdateLeadActiveStatus(
-                                leadId: effectiveLead.id,
-                                isActive: !widget.isActive,
-                              ),
-                            );
-                          }
-                        }
-                      },
-                      itemBuilder: (context) => [
-                        PopupMenuItem(
-                          value: 'toggle_status',
-                          child: Text(
-                            widget.isActive
-                                ? 'Deactivate Lead'
-                                : 'Activate Lead',
-                          ),
+                    if (sl.isRegistered<PrivilegeService>() &&
+                        sl<PrivilegeService>().hasPrivilege('LEAD_DELETE'))
+                      PopupMenuButton<String>(
+                        icon: const Icon(
+                          Icons.more_vert,
+                          color: AppColors.textPrimary,
                         ),
-                      ],
-                    ),
+                        tooltip: 'More options',
+                        onSelected: (value) async {
+                          if (value == 'toggle_status' &&
+                              effectiveLead != null) {
+                            final isDeactivating = widget.isActive;
+                            final action = isDeactivating
+                                ? 'Deactivate'
+                                : 'Activate';
+                            final leadName =
+                                '${effectiveLead.firstName} ${effectiveLead.lastName}'
+                                    .trim();
+                            final confirmed = await ConfirmationDialog.show(
+                              context,
+                              title: '$action Lead',
+                              message:
+                                  'Are you sure you want to ${action.toLowerCase()}${leadName.isNotEmpty ? ' $leadName' : ' this lead'}?',
+                              confirmLabel: action,
+                              isDestructive: isDeactivating,
+                            );
+
+                            if (confirmed == true && context.mounted) {
+                              context.read<LeadsBloc>().add(
+                                UpdateLeadActiveStatus(
+                                  leadId: effectiveLead.id,
+                                  isActive: !widget.isActive,
+                                ),
+                              );
+                            }
+                          }
+                        },
+                        itemBuilder: (context) => [
+                          PopupMenuItem(
+                            value: 'toggle_status',
+                            child: Text(
+                              widget.isActive
+                                  ? 'Deactivate Lead'
+                                  : 'Activate Lead',
+                            ),
+                          ),
+                        ],
+                      ),
                   ],
                 );
               },
@@ -941,6 +947,19 @@ class _LeadDetailsViewState extends State<LeadDetailsView>
               if (state is LeadDetailsLoading || state is LeadActionLoading) {
                 return const Center(child: SpinningLogo(size: 60));
               } else if (state is LeadDetailsError) {
+                if (ErrorHandler.isServerDownMessage(state.message)) {
+                  return ServerError503Widget(
+                    onRetry: () => context.read<LeadsBloc>().add(
+                      FetchLeadDetails(widget.leadId),
+                    ),
+                  );
+                } else if (ErrorHandler.isNetworkMessage(state.message)) {
+                  return PoorInternetWidget(
+                    onRetry: () => context.read<LeadsBloc>().add(
+                      FetchLeadDetails(widget.leadId),
+                    ),
+                  );
+                }
                 return Center(
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -977,7 +996,7 @@ class _LeadDetailsViewState extends State<LeadDetailsView>
                                 );
                               },
                               style: ElevatedButton.styleFrom(
-                                backgroundColor: AppColors.primary,
+                                backgroundColor: AppColors.buttonPrimary,
                                 foregroundColor: Colors.white,
                               ),
                               child: const Text('Retry'),
@@ -1145,10 +1164,10 @@ class _LeadDetailsViewState extends State<LeadDetailsView>
                       index: _activeTabIndex,
                       children: [
                         _buildOverviewTab(lead),
-                        _buildFollowUpTab(lead),
-                        LeadActivitiesTab(state: effectiveState),
                         LeadCallLogsTab(state: effectiveState),
                         LeadDocumentsTab(state: effectiveState),
+                        _buildFollowUpTab(lead),
+                        LeadActivitiesTab(state: effectiveState),
                       ],
                     ),
                   ),
@@ -1277,15 +1296,14 @@ class _LeadDetailsViewState extends State<LeadDetailsView>
                 ),
               );
 
-              // Only Admin & Superadmin can change from 3rd step to 1st step with confirmation
               if (currentStatus.level == 3 && targetStatus.level == 1) {
-                final isAdmin = sl<PrivilegeService>().isAdminOrSuperAdmin();
-                if (!isAdmin) {
+                final canUpdate = sl<PrivilegeService>().hasPrivilege('LEAD_UPDATE');
+                if (!canUpdate) {
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
                         content: Text(
-                          'Only Admin and Super Admin can change status from Stage 3 to Stage 1.',
+                          'You do not have permission to change status from Stage 3 to Stage 1.',
                         ),
                         backgroundColor: AppColors.primary,
                       ),
@@ -1541,7 +1559,7 @@ class _LeadDetailsViewState extends State<LeadDetailsView>
                       targetFieldKey: 'followup',
                     ),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primary,
+                      backgroundColor: AppColors.buttonPrimary,
                       padding: const EdgeInsets.symmetric(
                         horizontal: 20,
                         vertical: 12,
@@ -1729,7 +1747,7 @@ class _LeadDetailsViewState extends State<LeadDetailsView>
                         targetFieldKey: 'followup',
                       ),
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.primary,
+                        backgroundColor: AppColors.buttonPrimary,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 20,
                           vertical: 10,
@@ -2069,15 +2087,8 @@ class _LeadDetailsViewState extends State<LeadDetailsView>
                 setState(() {
                   _activeTabIndex = index;
                 });
-                if (index == 1 && !_hasFetchedFollowUp && !_isLoadingFollowUp) {
-                  _fetchFollowUpDetails(state.leadDetail.id);
-                } else if (index == 2 &&
-                    state.auditLogs == null &&
-                    !state.isAuditLogsLoading) {
-                  context.read<LeadsBloc>().add(
-                    FetchLeadAuditLogs(state.leadDetail.id),
-                  );
-                } else if (index == 3) {
+                final selectedTab = _tabs[index];
+                if (selectedTab == 'Call Logs') {
                   _fetchLocalRecordings(
                     _resolveLeadPhone(state.leadDetail),
                     _collectUsableLeadPhones(state.leadDetail),
@@ -2092,11 +2103,21 @@ class _LeadDetailsViewState extends State<LeadDetailsView>
                       FetchLeadAudios(state.leadDetail.id),
                     );
                   }
-                } else if (index == 4 &&
+                } else if (selectedTab == 'Documents' &&
                     state.attachments == null &&
                     !state.isAttachmentsLoading) {
                   context.read<LeadsBloc>().add(
                     FetchLeadAttachments(state.leadDetail.id),
+                  );
+                } else if (selectedTab == 'Follow-up' &&
+                    !_hasFetchedFollowUp &&
+                    !_isLoadingFollowUp) {
+                  _fetchFollowUpDetails(state.leadDetail.id);
+                } else if (selectedTab == 'Activities' &&
+                    state.auditLogs == null &&
+                    !state.isAuditLogsLoading) {
+                  context.read<LeadsBloc>().add(
+                    FetchLeadAuditLogs(state.leadDetail.id),
                   );
                 }
               },
@@ -2332,6 +2353,13 @@ class _LeadDetailsViewState extends State<LeadDetailsView>
                 DateFormat(
                   'MMM dd, yyyy, hh:mm a',
                 ).format(lead.createdAt!.toLocal()),
+              ),
+            if (lead.createdByName != null &&
+                lead.createdByName!.trim().isNotEmpty)
+              _buildInfoRow(
+                Icons.person_add_outlined,
+                'Created By',
+                lead.createdByName!.trim(),
               ),
             if (lead.description != null && lead.description!.isNotEmpty)
               _buildInfoRow(

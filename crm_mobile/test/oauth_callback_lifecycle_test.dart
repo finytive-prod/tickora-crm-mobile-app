@@ -331,4 +331,74 @@ void main() {
       oauth.dispose();
     }
   });
+
+  test('logout clears stuck auth state so next login opens WebView without Cancel', () async {
+    var opens = 0;
+    final firstBrowser = Completer<String?>();
+    final secondBrowser = Completer<String?>();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'openOAuthWebView') {
+            opens++;
+            return opens == 1 ? firstBrowser.future : secondBrowser.future;
+          }
+          if (call.method == 'closeOAuthWebView' && !secondBrowser.isCompleted) {
+            secondBrowser.complete(null);
+          }
+          return true;
+        });
+
+    final first = service.startAuthorizationFlow();
+    await drain();
+    expect(opens, 1);
+
+    await service.logout();
+    final retry = service.startAuthorizationFlow();
+    await drain();
+    expect(opens, 2);
+
+    await service.cancelAuthorizationFlow();
+    await retry;
+    if (!firstBrowser.isCompleted) firstBrowser.complete(null);
+    await first;
+  });
+
+  test('hanging secure storage falls back to SharedPreferences within timeout', () async {
+    final hanging = _HangingSecureStorage();
+    final resilientStorage = SecureTokenStorage(
+      storage: hanging,
+      sharedPreferences: prefs,
+    );
+    await resilientStorage.savePendingPkce(
+      codeVerifier: 'fallback-verifier',
+      state: 'fallback-state',
+    );
+    expect(await resilientStorage.getPendingVerifier(), 'fallback-verifier');
+    expect(await resilientStorage.getPendingState(), 'fallback-state');
+  });
+}
+
+class _HangingSecureStorage extends Fake implements FlutterSecureStorage {
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    IOSOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    MacOsOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) => Completer<void>().future;
+
+  @override
+  Future<String?> read({
+    required String key,
+    IOSOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    MacOsOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) => Completer<String?>().future;
 }

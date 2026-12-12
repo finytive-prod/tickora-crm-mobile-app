@@ -30,21 +30,24 @@ class LeadSourceModel extends LeadSource {
 
   factory LeadSourceModel.fromJson(dynamic json) {
     if (json is String) {
+      final trimmed = json.trim();
       return LeadSourceModel(
-        id: json,
-        name: json,
+        id: trimmed,
+        name: trimmed,
         category: '',
         description: '',
         active: true,
       );
     }
-    if (json is Map<String, dynamic>) {
+    if (json is Map) {
+      final id = (json['id'] ?? json['sourceId'] ?? '').toString().trim();
+      final name = (json['name'] ?? json['sourceName'] ?? '').toString().trim();
       return LeadSourceModel(
-        id: json['id'] ?? '',
-        name: json['name'] ?? json['sourceName'] ?? '',
-        category: json['category'] ?? '',
-        description: json['description'] ?? '',
-        active: json['active'] ?? true,
+        id: id,
+        name: name.isNotEmpty ? name : id,
+        category: (json['category'] ?? '').toString(),
+        description: (json['description'] ?? '').toString(),
+        active: json['active'] is bool ? json['active'] as bool : true,
       );
     }
     return const LeadSourceModel(

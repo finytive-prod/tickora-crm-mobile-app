@@ -575,21 +575,39 @@ class _EditFollowUpViewState extends State<EditFollowUpView> {
                   style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textLabel),
                 ),
                 const SizedBox(height: 8),
-                Row(
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Checkbox(
-                      value: _emailAlert,
-                      activeColor: AppColors.primary,
-                      onChanged: (val) => setState(() => _emailAlert = val ?? false),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Checkbox(
+                          value: _emailAlert,
+                          visualDensity: VisualDensity.compact,
+                          activeColor: AppColors.primary,
+                          onChanged: (val) => setState(() => _emailAlert = val ?? false),
+                        ),
+                        const Flexible(
+                          child: Text('Email Alert', style: TextStyle(fontSize: 13, color: AppColors.textLabel)),
+                        ),
+                      ],
                     ),
-                    const Text('Email Alert', style: TextStyle(fontSize: 13, color: AppColors.textLabel)),
-                    const SizedBox(width: 24),
-                    Checkbox(
-                      value: _pushNotification,
-                      activeColor: AppColors.primary,
-                      onChanged: (val) => setState(() => _pushNotification = val ?? false),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Checkbox(
+                          value: _pushNotification,
+                          visualDensity: VisualDensity.compact,
+                          activeColor: AppColors.primary,
+                          onChanged: (val) => setState(() => _pushNotification = val ?? false),
+                        ),
+                        const Flexible(
+                          child: Text('Push Notification Popup', style: TextStyle(fontSize: 13, color: AppColors.textLabel)),
+                        ),
+                      ],
                     ),
-                    const Text('Push Notification Popup', style: TextStyle(fontSize: 13, color: AppColors.textLabel)),
                   ],
                 ),
                 const SizedBox(height: 16),
@@ -640,7 +658,7 @@ class _EditFollowUpViewState extends State<EditFollowUpView> {
                   child: ElevatedButton(
                     onPressed: _submitLeadUpdate,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primary,
+                      backgroundColor: AppColors.buttonPrimary,
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                     ),
                     child: const Text(
@@ -694,7 +712,7 @@ class _EditFollowUpViewState extends State<EditFollowUpView> {
               child: ElevatedButton(
                 onPressed: _submitCompleteFollowUp,
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primary,
+                  backgroundColor: AppColors.buttonPrimary,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                 ),
                 child: const Text(
@@ -746,7 +764,7 @@ class _EditFollowUpViewState extends State<EditFollowUpView> {
               child: ElevatedButton(
                 onPressed: _submitActivityLog,
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primary,
+                  backgroundColor: AppColors.buttonPrimary,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                 ),
                 child: const Text(

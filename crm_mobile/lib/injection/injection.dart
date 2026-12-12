@@ -75,6 +75,7 @@ import 'package:crm_mobile/usecases/set_default_lead_status_usecase.dart';
 import 'package:crm_mobile/usecases/create_lead_status_usecase.dart';
 import 'package:crm_mobile/usecases/get_lead_sources_usecase.dart';
 import 'package:crm_mobile/usecases/create_lead_source_usecase.dart';
+import 'package:crm_mobile/usecases/update_lead_source_usecase.dart';
 import 'package:crm_mobile/usecases/delete_lead_source_usecase.dart';
 import 'package:crm_mobile/usecases/get_lead_source_categories_usecase.dart';
 import 'package:crm_mobile/usecases/get_permission_modules_usecase.dart';
@@ -244,6 +245,7 @@ Future<void> init() async {
       setDefaultLeadStatusUseCase: sl(),
       createLeadStatusUseCase: sl(),
       createLeadSourceUseCase: sl(),
+      updateLeadSourceUseCase: sl(),
       deleteLeadSourceUseCase: sl(),
       getLeadSourceCategoriesUseCase: sl(),
       getPermissionModulesUseCase: sl(),
@@ -266,6 +268,7 @@ Future<void> init() async {
   sl.registerLazySingleton(() => CreateLeadStatusUseCase(sl()));
   sl.registerLazySingleton(() => GetLeadSourcesUseCase(sl()));
   sl.registerLazySingleton(() => CreateLeadSourceUseCase(sl()));
+  sl.registerLazySingleton(() => UpdateLeadSourceUseCase(sl()));
   sl.registerLazySingleton(() => DeleteLeadSourceUseCase(sl()));
   sl.registerLazySingleton(() => GetLeadSourceCategoriesUseCase(sl()));
   sl.registerLazySingleton(() => GetPermissionModulesUseCase(sl()));

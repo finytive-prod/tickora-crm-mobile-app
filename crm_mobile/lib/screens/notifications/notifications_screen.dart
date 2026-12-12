@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:crm_mobile/core/theme/app_colors.dart';
 import 'package:crm_mobile/core/services/notification_service.dart';
+import 'package:crm_mobile/widgets/spinning_logo.dart';
 
 class NotificationsScreen extends StatefulWidget {
   const NotificationsScreen({super.key});
@@ -10,6 +11,106 @@ class NotificationsScreen extends StatefulWidget {
 }
 
 class _NotificationsScreenState extends State<NotificationsScreen> {
+  static const int _pageSize = 20;
+
+  final ScrollController _scrollController = ScrollController();
+  bool _isLoading = false;
+  bool _isPullRefreshing = false;
+  bool _isLoadingMore = false;
+  bool _hasMore = false;
+  int _currentPage = 0;
+  String? _errorMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController.addListener(_onScroll);
+    _fetchNotifications(reset: true);
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (_isLoading || _isLoadingMore || !_hasMore) return;
+    if (!_scrollController.hasClients) return;
+    if (_scrollController.position.pixels >=
+        _scrollController.position.maxScrollExtent - 160) {
+      _fetchNotifications(reset: false);
+    }
+  }
+
+  Future<void> _fetchNotifications({
+    required bool reset,
+    bool showFeedback = false,
+    bool isPullToRefresh = false,
+  }) async {
+    if (reset) {
+      if (_isLoading) return;
+      setState(() {
+        _isLoading = true;
+        _isPullRefreshing = isPullToRefresh;
+        _errorMessage = null;
+      });
+    } else {
+      if (_isLoading || _isLoadingMore || !_hasMore) return;
+      setState(() {
+        _isLoadingMore = true;
+      });
+    }
+
+    try {
+      final targetPage = reset ? 0 : _currentPage + 1;
+      final hasMore = await NotificationService.instance.fetchNotifications(
+        page: targetPage,
+        size: _pageSize,
+        append: !reset,
+      );
+      if (!mounted) return;
+      setState(() {
+        _currentPage = targetPage;
+        _hasMore = hasMore;
+        _errorMessage = null;
+        _isLoading = false;
+        _isPullRefreshing = false;
+        _isLoadingMore = false;
+      });
+      if (showFeedback) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Notifications refreshed'),
+            duration: Duration(seconds: 1),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      final message = e.toString().replaceFirst('Exception: ', '').trim();
+      setState(() {
+        if (NotificationService.instance.value.isEmpty) {
+          _errorMessage =
+              message.isNotEmpty ? message : 'Failed to load notifications';
+        }
+        _isLoading = false;
+        _isPullRefreshing = false;
+        _isLoadingMore = false;
+      });
+      if (showFeedback || NotificationService.instance.value.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              message.isNotEmpty ? message : 'Failed to load notifications',
+            ),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -33,12 +134,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           ValueListenableBuilder<List<AppNotification>>(
             valueListenable: NotificationService.instance,
             builder: (context, notifications, _) {
-              if (notifications.isEmpty) return const SizedBox.shrink();
-
               final hasUnread = notifications.any((n) => !n.isRead);
               return Row(
                 children: [
-                  if (hasUnread)
+                  if (notifications.isNotEmpty && hasUnread)
                     TextButton(
                       onPressed: () {
                         NotificationService.instance.markAllAsRead();
@@ -57,25 +156,18 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                   IconButton(
                     icon: const Icon(Icons.refresh_rounded, color: AppColors.textPrimary, size: 22),
                     tooltip: 'Refresh Notifications',
-                    onPressed: () async {
-                      await NotificationService.instance.refresh();
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Notifications refreshed'),
-                            duration: Duration(seconds: 1),
-                          ),
-                        );
-                      }
-                    },
+                    onPressed: _isLoading
+                        ? null
+                        : () => _fetchNotifications(reset: true, showFeedback: true),
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline_rounded, color: AppColors.textHint, size: 22),
-                    tooltip: 'Clear notifications',
-                    onPressed: () {
-                      NotificationService.instance.clearAll();
-                    },
-                  ),
+                  if (notifications.isNotEmpty)
+                    IconButton(
+                      icon: const Icon(Icons.delete_outline_rounded, color: AppColors.textHint, size: 22),
+                      tooltip: 'Clear notifications',
+                      onPressed: () {
+                        NotificationService.instance.clearAll();
+                      },
+                    ),
                   const SizedBox(width: 4),
                 ],
               );
@@ -86,20 +178,93 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       body: ValueListenableBuilder<List<AppNotification>>(
         valueListenable: NotificationService.instance,
         builder: (context, notifications, _) {
-          if (notifications.isEmpty) {
-            return _buildEmptyState();
+          if (_isLoading && !_isPullRefreshing) {
+            return const Center(
+              child: SpinningLogo(size: 60),
+            );
           }
 
-          return ListView.separated(
-            padding: const EdgeInsets.all(16),
-            itemCount: notifications.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 10),
-            itemBuilder: (context, index) {
-              final notification = notifications[index];
-              return _buildNotificationTile(notification);
-            },
+          if (_errorMessage != null && notifications.isEmpty) {
+            return _buildErrorState(_errorMessage!);
+          }
+
+          if (notifications.isEmpty) {
+            return RefreshIndicator(
+              color: AppColors.primary,
+              onRefresh: () =>
+                  _fetchNotifications(reset: true, isPullToRefresh: true),
+              child: LayoutBuilder(
+                builder: (context, constraints) => SingleChildScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                    child: _buildEmptyState(),
+                  ),
+                ),
+              ),
+            );
+          }
+
+          return RefreshIndicator(
+            color: AppColors.primary,
+            onRefresh: () =>
+                _fetchNotifications(reset: true, isPullToRefresh: true),
+            child: ListView.separated(
+              controller: _scrollController,
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.all(16),
+              itemCount: notifications.length + (_isLoadingMore ? 1 : 0),
+              separatorBuilder: (_, __) => const SizedBox(height: 10),
+              itemBuilder: (context, index) {
+                if (index >= notifications.length) {
+                  return const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: Center(
+                      child: SpinningLogo(size: 36),
+                    ),
+                  );
+                }
+                return _buildNotificationTile(notifications[index]);
+              },
+            ),
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildErrorState(String message) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(
+              Icons.error_outline_rounded,
+              size: 48,
+              color: AppColors.primary,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 14,
+                color: AppColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 16),
+            ElevatedButton(
+              onPressed: () => _fetchNotifications(reset: true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Retry'),
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -9,7 +9,6 @@ import 'package:crm_mobile/core/network/error_handler.dart';
 import 'package:crm_mobile/models/user.dart';
 import 'package:crm_mobile/core/network/api_constants.dart';
 import 'package:crm_mobile/core/utils/staff_phone_resolver.dart';
-import 'package:crm_mobile/core/services/fcm_service.dart';
 import 'package:crm_mobile/core/services/privilege_service.dart';
 import 'package:crm_mobile/injection/injection.dart';
 import 'package:crm_mobile/models/user_profile.dart';
@@ -66,7 +65,7 @@ class LoginRepositoryImpl implements LoginRepository {
             await storage.saveTokens(
               accessToken: userModel.accessToken,
               refreshToken: '',
-              expiresIn: userModel.expiresIn > 0 ? userModel.expiresIn : 86400,
+              expiresIn: userModel.expiresIn,
               tokenType: userModel.tokenType.isNotEmpty ? userModel.tokenType : 'Bearer',
             );
           }
@@ -292,32 +291,14 @@ class LoginRepositoryImpl implements LoginRepository {
     try {
       final service = oauthService ?? (sl.isRegistered<OAuthService>() ? sl<OAuthService>() : null);
 
-      final logoutUrl = '${ApiUrl.identityService}/auth/logout';
-      String? token = fcmToken;
-      if (token == null || token.isEmpty) {
-        try {
-          token = await FcmService.instance.getToken().timeout(const Duration(seconds: 5));
-        } catch (_) {}
-      }
-
-      try {
-        await apiClient.post(
-          logoutUrl,
-          data: {'fcmToken': token ?? ''},
-        );
-      } catch (_) {}
-
-      // Revoke the platform session after the authenticated product logout.
-      // OAuthService owns token cleanup, so a second cleanup cannot erase a new login.
       if (service != null) {
         await service.logout();
-      } else if (secureTokenStorage != null) {
-        await secureTokenStorage!.clearTokens();
-      } else if (sl.isRegistered<SecureTokenStorage>()) {
-        await sl<SecureTokenStorage>().clearTokens();
-      }
-      if (service == null) {
+      } else {
+        try {
+          await apiClient.post(ApiUrl.oauthLogoutUrl);
+        } catch (_) {}
         final storage = secureTokenStorage ?? (sl.isRegistered<SecureTokenStorage>() ? sl<SecureTokenStorage>() : null);
+        await storage?.clearTokens();
         await storage?.clearPendingPkce();
         await sharedPreferences.remove('token');
         await sharedPreferences.remove('cached_privileges');

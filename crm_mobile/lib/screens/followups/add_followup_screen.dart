@@ -512,7 +512,7 @@ class _AddFollowUpViewState extends State<_AddFollowUpView> {
                                 child: ElevatedButton(
                                   onPressed: isLoading ? null : _submit,
                                   style: ElevatedButton.styleFrom(
-                                    backgroundColor: AppColors.primary,
+                                    backgroundColor: AppColors.buttonPrimary,
                                     padding: const EdgeInsets.symmetric(vertical: 14),
                                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                                   ),

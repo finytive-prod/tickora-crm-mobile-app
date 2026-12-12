@@ -1,5 +1,7 @@
 import 'package:equatable/equatable.dart';
 
+enum LeadOwnershipFilter { assignedToMe, managedByMe }
+
 class LeadFilterParams extends Equatable {
   final List<String> sourceIds;
   final List<String> statusIds;

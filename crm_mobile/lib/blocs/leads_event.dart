@@ -16,6 +16,7 @@ class FetchLeads extends LeadsEvent {
   final bool? isActive;
   final LeadFilterParams? filterParams;
   final String? searchQuery;
+  final LeadOwnershipFilter? ownershipFilter;
 
   const FetchLeads({
     this.page = 0,
@@ -25,10 +26,11 @@ class FetchLeads extends LeadsEvent {
     this.isActive,
     this.filterParams,
     this.searchQuery,
+    this.ownershipFilter,
   });
 
   @override
-  List<Object?> get props => [page, size, statusId, isLoadMore, isActive, filterParams, searchQuery];
+  List<Object?> get props => [page, size, statusId, isLoadMore, isActive, filterParams, searchQuery, ownershipFilter];
 }
 
 class SearchLeads extends LeadsEvent {
@@ -53,16 +55,23 @@ class SearchLeads extends LeadsEvent {
 
 class FetchLeadStatuses extends LeadsEvent {}
 
-class FetchLeadSources extends LeadsEvent {}
+class FetchLeadSources extends LeadsEvent {
+  final bool forceRefresh;
+  const FetchLeadSources({this.forceRefresh = false});
+
+  @override
+  List<Object?> get props => [forceRefresh];
+}
 
 class FetchLeadPriorities extends LeadsEvent {}
 
 class FetchStaffUsers extends LeadsEvent {
   final String? search;
-  const FetchStaffUsers({this.search});
+  final bool forceRefresh;
+  const FetchStaffUsers({this.search, this.forceRefresh = false});
 
   @override
-  List<Object> get props => [if (search != null) search!];
+  List<Object> get props => [if (search != null) search!, forceRefresh];
 }
 
 class FetchCustomFieldsForm extends LeadsEvent {}

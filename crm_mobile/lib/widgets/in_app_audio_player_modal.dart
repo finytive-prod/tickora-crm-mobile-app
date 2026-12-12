@@ -525,11 +525,11 @@ class _InAppAudioPlayerModalState extends State<InAppAudioPlayerModal> {
                     width: 60,
                     height: 60,
                     decoration: BoxDecoration(
-                      color: AppColors.primary,
+                      color: AppColors.buttonPrimary,
                       shape: BoxShape.circle,
                       boxShadow: [
                         BoxShadow(
-                          color: AppColors.primary.withValues(alpha: 0.35),
+                          color: AppColors.buttonPrimary.withValues(alpha: 0.35),
                           blurRadius: 10,
                           offset: const Offset(0, 4),
                         ),

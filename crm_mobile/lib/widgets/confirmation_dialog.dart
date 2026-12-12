@@ -53,7 +53,7 @@ class ConfirmationDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final effectiveColor = confirmColor ??
-        (isDestructive ? AppColors.primary : const Color(0xFF10B981));
+        (isDestructive ? AppColors.buttonPrimary : const Color(0xFF10B981));
     final effectiveIcon = icon ??
         (isDestructive ? Icons.warning_amber_rounded : Icons.check_circle_outline);
 

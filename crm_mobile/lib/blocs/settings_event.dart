@@ -77,6 +77,16 @@ class CreateLeadSource extends SettingsEvent {
   List<Object?> get props => [sourceData];
 }
 
+class UpdateLeadSource extends SettingsEvent {
+  final String id;
+  final Map<String, dynamic> sourceData;
+
+  const UpdateLeadSource(this.id, this.sourceData);
+
+  @override
+  List<Object?> get props => [id, sourceData];
+}
+
 class DeleteLeadSource extends SettingsEvent {
   final String id;
 

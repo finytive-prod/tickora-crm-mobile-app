@@ -95,7 +95,7 @@ class ReportCard extends StatelessWidget {
               child: ElevatedButton.icon(
                 onPressed: onExport,
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primary,
+                  backgroundColor: AppColors.buttonPrimary,
                   elevation: 0,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(8),

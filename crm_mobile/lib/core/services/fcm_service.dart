@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:crm_mobile/core/network/api_client.dart';
 import 'package:crm_mobile/core/network/api_constants.dart';
 import 'package:crm_mobile/core/services/notification_service.dart';
 import 'package:crm_mobile/core/services/secure_token_storage.dart';
@@ -63,6 +62,8 @@ class FcmService {
       FlutterLocalNotificationsPlugin();
 
   bool _isInitialized = false;
+  bool _listenersAttached = false;
+  bool _isLoggingOut = false;
   Future<void>? _initFuture;
   Future<void>? _tokenRegistrationFuture;
   String? _lastAttemptedToken;
@@ -98,18 +99,21 @@ class FcmService {
   }
 
   Future<void> _initializeInternal() async {
+    _isLoggingOut = false;
     if (!_isInitialized) {
       await _setupLocalNotifications();
+      if (!_listenersAttached) {
+        _listenForTokenRefresh();
+        _listenForForegroundMessages();
+        _handleNotificationTaps();
+        _listenersAttached = true;
+      }
+      _isInitialized = true;
       await _requestPermission();
     }
-    await _getTokenAndRegister();
-
-    if (!_isInitialized) {
-      _listenForTokenRefresh();
-      _listenForForegroundMessages();
-      _handleNotificationTaps();
-      _isInitialized = true;
-    }
+    // Register token in the background so slow/unreachable probe endpoints
+    // never block LoginBloc's timeout or delay FCM tap handlers.
+    _getTokenAndRegister();
   }
 
   // ---------------------------------------------------------------------------
@@ -166,6 +170,9 @@ class FcmService {
 
   /// Sends the FCM device token to backend endpoints.
   Future<void> _sendTokenToBackend(String token) {
+    if (_isLoggingOut) {
+      return Future.value();
+    }
     final trimmed = token.trim();
     if (trimmed.isEmpty || trimmed == _lastAttemptedToken) {
       return Future.value();
@@ -241,12 +248,19 @@ class FcmService {
       };
 
       for (final url in candidateUrls) {
+        if (_isLoggingOut) return;
+        if (sl.isRegistered<SharedPreferences>()) {
+          final current = sl<SharedPreferences>().getString('token');
+          if (current == null || current.isEmpty) return;
+        }
         try {
           final res = await backgroundDio.post(
             url,
             data: payload,
           );
-          if (res.statusCode == 200 || res.statusCode == 201 || (res.data != null && res.data['success'] == true)) {
+          if (res.statusCode == 200 ||
+              res.statusCode == 201 ||
+              (res.data is Map && res.data['success'] == true)) {
             logger?.i('FCM token registered successfully via $url');
             success = true;
             break;
@@ -299,10 +313,32 @@ class FcmService {
   // Foreground message handling
   // ---------------------------------------------------------------------------
 
+  Map<String, dynamic> _normalizeFcmData(Map<String, dynamic> rawData) {
+    final payloadData = Map<String, dynamic>.from(rawData);
+    for (final nestedKey in const ['data', 'payload', 'metadata', 'extra']) {
+      final rawNested = payloadData[nestedKey];
+      if (rawNested is String && rawNested.trim().startsWith('{')) {
+        try {
+          final decoded = jsonDecode(rawNested);
+          if (decoded is Map) {
+            decoded.forEach((k, v) {
+              payloadData.putIfAbsent(k.toString(), () => v);
+            });
+          }
+        } catch (_) {}
+      } else if (rawNested is Map) {
+        rawNested.forEach((k, v) {
+          payloadData.putIfAbsent(k.toString(), () => v);
+        });
+      }
+    }
+    return payloadData;
+  }
+
   void _listenForForegroundMessages() {
     FirebaseMessaging.onMessage.listen((RemoteMessage message) {
       final notification = message.notification;
-      final data = message.data;
+      final data = _normalizeFcmData(message.data);
 
       final title = notification?.title ??
           data['title']?.toString() ??
@@ -329,12 +365,16 @@ class FcmService {
         NotificationService.instance.addNotification(
           title: title,
           body: body,
+          type: data['type']?.toString() ??
+              data['notificationType']?.toString() ??
+              data['referenceType']?.toString(),
           data: data,
           speakTitle: !isSelfAdd,
         );
 
-        final notificationId = message.messageId?.hashCode ??
-            DateTime.now().millisecondsSinceEpoch.remainder(100000);
+        final rawId = message.messageId?.hashCode ??
+            DateTime.now().millisecondsSinceEpoch;
+        final notificationId = rawId.abs() & 0x7fffffff;
 
         final channel = isSelfAdd ? _silentChannel : _channel;
 
@@ -342,25 +382,29 @@ class FcmService {
         payloadData['title'] = title;
         payloadData['body'] = body;
 
-        _localNotifications.show(
-          notificationId,
-          title,
-          body,
-          NotificationDetails(
-            android: AndroidNotificationDetails(
-              channel.id,
-              channel.name,
-              channelDescription: channel.description,
-              importance: isSelfAdd ? Importance.low : Importance.max,
-              priority: isSelfAdd ? Priority.low : Priority.high,
-              icon: '@mipmap/launcher_icon',
-              styleInformation: BigTextStyleInformation(body),
-              playSound: !isSelfAdd,
-              enableVibration: !isSelfAdd,
+        try {
+          _localNotifications.show(
+            notificationId,
+            title,
+            body,
+            NotificationDetails(
+              android: AndroidNotificationDetails(
+                channel.id,
+                channel.name,
+                channelDescription: channel.description,
+                importance: isSelfAdd ? Importance.low : Importance.max,
+                priority: isSelfAdd ? Priority.low : Priority.high,
+                icon: '@mipmap/launcher_icon',
+                styleInformation: BigTextStyleInformation(body),
+                playSound: !isSelfAdd,
+                enableVibration: !isSelfAdd,
+              ),
             ),
-          ),
-          payload: jsonEncode(payloadData),
-        );
+            payload: jsonEncode(payloadData),
+          );
+        } catch (e) {
+          debugPrint('Local notification show warning: $e');
+        }
       }
     });
   }
@@ -381,7 +425,7 @@ class FcmService {
 
   void _onMessageOpenedApp(RemoteMessage message) {
     final notification = message.notification;
-    final data = message.data;
+    final data = _normalizeFcmData(message.data);
 
     final title = notification?.title ??
         data['title']?.toString() ??
@@ -399,11 +443,19 @@ class FcmService {
       NotificationService.instance.addNotification(
         title: title,
         body: body,
+        type: data['type']?.toString() ??
+            data['notificationType']?.toString() ??
+            data['referenceType']?.toString(),
         data: data,
       );
     }
 
-    _handleLeadNavigation(data, title: title, body: body);
+    _handleLeadNavigation(
+      data,
+      title: title,
+      body: body,
+      openNotificationsIfOther: true,
+    );
   }
 
   /// Called when a user taps on a foreground local notification banner.
@@ -413,28 +465,49 @@ class FcmService {
 
     if (response.payload != null && response.payload!.isNotEmpty) {
       try {
-        final Map<String, dynamic> data = jsonDecode(response.payload!);
+        final decoded = jsonDecode(response.payload!);
+        if (decoded is! Map) return;
+        final data = _normalizeFcmData(Map<String, dynamic>.from(decoded));
         final title = data['title']?.toString() ?? 'Notification';
         final body = data['body']?.toString() ?? data['message']?.toString() ?? '';
+        final type = data['type']?.toString() ??
+            data['notificationType']?.toString() ??
+            data['referenceType']?.toString();
         NotificationService.instance.addNotification(
           title: title,
           body: body,
+          type: type,
           data: data,
         );
-        _handleLeadNavigation(data, title: title, body: body);
+        _handleLeadNavigation(
+          data,
+          title: title,
+          body: body,
+          openNotificationsIfOther: true,
+        );
       } catch (e) {
         logger?.w('Error parsing notification payload: $e');
       }
     }
   }
 
-  Future<void> _handleLeadNavigation(Map<String, dynamic>? data, {String? title, String? body}) async {
+  Future<void> _handleLeadNavigation(
+    Map<String, dynamic>? data, {
+    String? title,
+    String? body,
+    bool openNotificationsIfOther = false,
+  }) async {
+    final resolvedType = data?['type']?.toString() ??
+        data?['notificationType']?.toString() ??
+        data?['referenceType']?.toString() ??
+        data?['entityType']?.toString();
     await NotificationService.handleNotificationNavigation(
       id: data?['id']?.toString(),
-      type: data?['type']?.toString(),
+      type: resolvedType,
       title: title,
       body: body,
       data: data,
+      openNotificationsIfOther: openNotificationsIfOther,
     );
   }
 
@@ -455,6 +528,7 @@ class FcmService {
   /// Deletes the FCM token. Call this on logout to stop receiving
   /// notifications for the logged-out user.
   Future<void> deleteToken() async {
+    _isLoggingOut = true;
     try {
       await _messaging.deleteToken();
     } catch (_) {}

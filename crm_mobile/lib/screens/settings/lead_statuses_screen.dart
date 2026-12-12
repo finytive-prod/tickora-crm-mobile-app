@@ -731,7 +731,7 @@ class _LeadStatusesViewState extends State<LeadStatusesView> {
                                   child: ElevatedButton(
                                     onPressed: _isLocalLoading ? null : () => _createStatus(context),
                                     style: ElevatedButton.styleFrom(
-                                      backgroundColor: AppColors.primary,
+                                      backgroundColor: AppColors.buttonPrimary,
                                       foregroundColor: Colors.white,
                                       elevation: 0,
                                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),

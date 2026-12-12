@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:dartz/dartz.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -99,6 +100,15 @@ class _DirectSuccessGetLeadSourcesUseCase extends GetLeadSourcesUseCase {
   }
 }
 
+class _DelayedGetLeadSourcesUseCase extends GetLeadSourcesUseCase {
+  final Completer<Either<Failure, List<LeadSource>>> completer;
+
+  _DelayedGetLeadSourcesUseCase(super.repository, this.completer);
+
+  @override
+  Future<Either<Failure, List<LeadSource>>> call() => completer.future;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -186,12 +196,69 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Walk-in'), findsOneWidget);
 
-      // Invite button should use AppColors.primary
+      // Invite button should use AppColors.buttonPrimary
       final inviteButton = tester.widget<ElevatedButton>(
         find.widgetWithText(ElevatedButton, 'Invite'),
       );
       final bg = inviteButton.style?.backgroundColor?.resolve({});
-      expect(bg, AppColors.primary);
+      expect(bg, AppColors.buttonPrimary);
+    },
+  );
+
+  testWidgets(
+    'QuickInviteScreen shows loader in Lead Source dropdown until sources arrive',
+    (tester) async {
+      final leadsRepo = sl<LeadsRepository>();
+      final settingsRepo = _FakeSettingsRepo();
+      final completer = Completer<Either<Failure, List<LeadSource>>>();
+      await sl.unregister<GetLeadSourcesUseCase>();
+      sl.registerSingleton<GetLeadSourcesUseCase>(
+        _DelayedGetLeadSourcesUseCase(settingsRepo, completer),
+      );
+
+      final bloc = LeadsBloc(
+        getLeadsUseCase: GetLeadsUseCase(leadsRepo),
+        getLeadStatusesUseCase: GetLeadStatusesUseCase(settingsRepo),
+        getLeadSourcesUseCase: GetLeadSourcesUseCase(settingsRepo),
+        getLeadPrioritiesUseCase: GetLeadPrioritiesUseCase(leadsRepo),
+        getStaffUsersUseCase: GetStaffUsersUseCase(leadsRepo),
+        getCustomFieldsUseCase: GetCustomFieldsUseCase(settingsRepo),
+        createLeadUseCase: CreateLeadUseCase(leadsRepo),
+        getLeadDetailsUseCase: GetLeadDetailsUseCase(leadsRepo),
+        getLeadAuditLogsUseCase: GetLeadAuditLogsUseCase(leadsRepo),
+        getLeadAttachmentsUseCase: GetLeadAttachmentsUseCase(leadsRepo),
+        uploadLeadAttachmentUseCase: UploadLeadAttachmentUseCase(leadsRepo),
+        getLeadAudiosUseCase: GetLeadAudiosUseCase(leadsRepo),
+        getLeadCallLogsUseCase: GetLeadCallLogsUseCase(leadsRepo),
+        uploadLeadAudioUseCase: UploadLeadAudioUseCase(leadsRepo),
+        updateLeadUseCase: UpdateLeadUseCase(leadsRepo),
+        searchLeadsUseCase: SearchLeadsUseCase(leadsRepo),
+        updateLeadActiveStatusUseCase: UpdateLeadActiveStatusUseCase(leadsRepo),
+        quickInviteLeadUseCase: QuickInviteLeadUseCase(leadsRepo),
+      );
+      addTearDown(bloc.close);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: BlocProvider<LeadsBloc>.value(
+            value: bloc,
+            child: const QuickInviteScreen(),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Loading lead sources...'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.text('Select Lead Source'), findsNothing);
+
+      completer.complete(const Right([
+        LeadSource(id: 'src1', name: 'Website', category: 'ONLINE', description: ''),
+      ]));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Loading lead sources...'), findsNothing);
+      expect(find.text('Website'), findsOneWidget);
     },
   );
 }

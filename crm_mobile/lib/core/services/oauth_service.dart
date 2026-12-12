@@ -9,10 +9,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:crm_mobile/blocs/leads_bloc.dart';
+import 'package:crm_mobile/core/network/api_client.dart';
 import 'package:crm_mobile/core/network/api_constants.dart';
 import 'package:crm_mobile/core/network/api_exception.dart';
 import 'package:crm_mobile/core/services/privilege_service.dart';
 import 'package:crm_mobile/core/services/secure_token_storage.dart';
+import 'package:crm_mobile/core/utils/dropdown_cache_helper.dart';
 import 'package:crm_mobile/core/utils/navigation_service.dart';
 import 'package:crm_mobile/injection/injection.dart';
 import 'package:crm_mobile/models/oauth_token_response.dart';
@@ -27,16 +30,22 @@ class OAuthService with WidgetsBindingObserver {
   final Future<bool> Function(Uri)? _browserLauncher;
   final bool _preferSystemBrowser;
   final Duration _browserReturnGrace;
+  final VoidCallback? _onSessionExpired;
+  final bool _hasCustomDio;
   Timer? _authorizationTimer;
   Timer? _browserReturnTimer;
+  Timer? _sessionExpiryTimer;
   bool _externalBrowserStarted = false;
   bool _browserWasBackgrounded = false;
+  bool _sessionMonitorActive = false;
+  Future<bool>? _inFlightSessionCheck;
 
   StreamSubscription<Uri>? _linkSubscription;
   Completer<String?>? _inFlightRefresh;
   final Set<String> _processedCodes = {};
   bool _isExchangingCode = false;
   bool _authorizationFlowActive = false;
+  bool _usingExternalBrowserFallback = false;
   Completer<void>? _preparation;
   Completer<void>? _closing;
   Future<void>? _logoutRequest;
@@ -61,6 +70,7 @@ class OAuthService with WidgetsBindingObserver {
     Future<bool> Function(Uri)? browserLauncher,
     bool? preferSystemBrowser,
     Duration browserReturnGrace = const Duration(seconds: 2),
+    VoidCallback? onSessionExpired,
   })  : _tokenStorage = tokenStorage,
         _sharedPreferences = sharedPreferences,
         _dio = dio ??
@@ -75,13 +85,21 @@ class OAuthService with WidgetsBindingObserver {
         _authorizationTimeout = authorizationTimeout,
         _browserLauncher = browserLauncher,
         _preferSystemBrowser = preferSystemBrowser ?? (kIsWeb || defaultTargetPlatform != TargetPlatform.android),
-        _browserReturnGrace = browserReturnGrace {
+        _browserReturnGrace = browserReturnGrace,
+        _onSessionExpired = onSessionExpired,
+        _hasCustomDio = dio != null {
     WidgetsBinding.instance.addObserver(this);
     _initializeDeepLinkListener();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        _sessionMonitorActive &&
+        !_authorizationFlowActive &&
+        !_isExchangingCode) {
+      checkAndRefreshOrLogoutIfExpired();
+    }
     if (!_externalBrowserStarted || !_authorizationFlowActive || _isExchangingCode) return;
     if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
       _browserWasBackgrounded = true;
@@ -352,6 +370,7 @@ class OAuthService with WidgetsBindingObserver {
       final response = await _dio.get(
         ApiUrl.platformProductsAccessUrl,
         options: Options(
+          receiveTimeout: const Duration(seconds: 8),
           headers: {
             'Authorization': 'Bearer $accessToken',
             'Accept': 'application/json',
@@ -627,11 +646,30 @@ class OAuthService with WidgetsBindingObserver {
     final logout = _logoutRequest;
     if (logout != null) await logout;
     final closing = _closing;
-    if (closing != null) await closing.future;
-    // Repeated taps must not overwrite the verifier for the browser already open.
-    if (_authorizationFlowActive || _isExchangingCode || _preparation != null) return true;
+    if (closing != null) {
+      await closing.future.timeout(const Duration(seconds: 2), onTimeout: () {});
+    }
+    // External browser fallbacks don't notify when dismissed, so allow restarting them.
+    if (_authorizationFlowActive && _usingExternalBrowserFallback && !_isExchangingCode) {
+      debugPrint('OAuth: Resetting stale browser fallback flow before retry');
+      _authorizationTimer?.cancel();
+      _browserReturnTimer?.cancel();
+      _authorizationFlowActive = false;
+      _usingExternalBrowserFallback = false;
+      _externalBrowserStarted = false;
+      _browserWasBackgrounded = false;
+    }
+    // Repeated taps must not overwrite the verifier for the native browser already open.
+    if (_authorizationFlowActive || _isExchangingCode || _preparation != null) {
+      debugPrint(
+        'OAuth: Reusing active auth flow (active=$_authorizationFlowActive, exchanging=$_isExchangingCode, preparing=${_preparation != null})',
+      );
+      return true;
+    }
+    stopSessionMonitor();
     _sessionGeneration++;
     _authorizationFlowActive = true;
+    _usingExternalBrowserFallback = false;
     _externalBrowserStarted = false;
     _browserWasBackgrounded = false;
     final generation = ++_authorizationGeneration;
@@ -650,6 +688,7 @@ class OAuthService with WidgetsBindingObserver {
       if (generation != _authorizationGeneration) return true;
       if (!launched && generation == _authorizationGeneration) {
         await cancelAuthorizationFlow();
+        _usingExternalBrowserFallback = false;
       }
       return launched;
     } catch (_) {
@@ -659,6 +698,7 @@ class OAuthService with WidgetsBindingObserver {
   }
 
   Future<bool> _startAuthorizationFlow(String? emailHint, int generation) async {
+    final sw = Stopwatch()..start();
     final verifier = generateCodeVerifier();
     final challenge = generateCodeChallenge(verifier);
     final state = generateState();
@@ -667,6 +707,7 @@ class OAuthService with WidgetsBindingObserver {
     _preparation = preparation;
     try {
       await _tokenStorage.savePendingPkce(codeVerifier: verifier, state: state);
+      debugPrint('OAuth: Pending PKCE saved in ${sw.elapsedMilliseconds}ms');
       if (generation != _authorizationGeneration) return true;
     } finally {
       preparation.complete();
@@ -680,9 +721,9 @@ class OAuthService with WidgetsBindingObserver {
     );
 
     if (generation != _authorizationGeneration) return true;
-    debugPrint('OAuth: Opening secure login');
+    debugPrint('OAuth: Opening secure login (${sw.elapsedMilliseconds}ms)');
 
-    if (_preferSystemBrowser) return _launchSystemBrowser(authUrl);
+    if (_preferSystemBrowser) return _launchSystemBrowser(authUrl, generation, sw);
 
     // 1. First priority: Native In-App WebView Dialog (100% inside app, reliable URL interception)
     try {
@@ -716,30 +757,33 @@ class OAuthService with WidgetsBindingObserver {
     }
 
     if (generation != _authorizationGeneration) return true;
-    return _launchSystemBrowser(authUrl);
+    return _launchSystemBrowser(authUrl, generation, sw);
   }
 
-  Future<bool> _launchSystemBrowser(Uri authUrl) async {
+  Future<bool> _launchSystemBrowser(Uri authUrl, int generation, Stopwatch sw) async {
     _externalBrowserStarted = true;
-    if (_browserLauncher != null) return _browserLauncher(authUrl);
     bool launched = false;
-    try {
-      launched = await launchUrl(
-        authUrl,
-        mode: LaunchMode.inAppBrowserView,
-      );
-    } catch (e) {
-      debugPrint('OAuth: Browser tab unavailable; trying the system browser.');
-    }
-
-    if (!launched) {
+    if (_browserLauncher != null) {
+      launched = await _browserLauncher(authUrl);
+    } else {
       try {
         launched = await launchUrl(
           authUrl,
-          mode: LaunchMode.externalApplication,
+          mode: LaunchMode.inAppBrowserView,
         );
       } catch (e) {
-        debugPrint('OAuth: System browser could not be opened.');
+        debugPrint('OAuth: Browser tab unavailable; trying the system browser.');
+      }
+
+      if (!launched) {
+        try {
+          launched = await launchUrl(
+            authUrl,
+            mode: LaunchMode.externalApplication,
+          );
+        } catch (e) {
+          debugPrint('OAuth: System browser could not be opened.');
+        }
       }
     }
 
@@ -749,6 +793,10 @@ class OAuthService with WidgetsBindingObserver {
       return false;
     }
 
+    if (generation == _authorizationGeneration) {
+      _usingExternalBrowserFallback = true;
+    }
+    debugPrint('OAuth: Launched fallback browser in ${sw.elapsedMilliseconds}ms');
     return true;
   }
 
@@ -766,19 +814,23 @@ class OAuthService with WidgetsBindingObserver {
     ++_sessionGeneration;
     _authorizationGeneration++;
     _authorizationFlowActive = false;
+    _usingExternalBrowserFallback = false;
     try {
       final preparation = _preparation;
-      if (preparation != null) await preparation.future;
+      if (preparation != null) {
+        await preparation.future.timeout(const Duration(seconds: 2), onTimeout: () {});
+      }
       await _tokenStorage.clearPendingPkce();
       if (wasExchanging) {
         await _serializeSessionMutation(() => _tokenStorage.clearTokens());
       }
       try {
-        await _platformChannel.invokeMethod('closeOAuthWebView')
-            .timeout(const Duration(seconds: 3));
+        await _platformChannel
+            .invokeMethod('closeOAuthWebView')
+            .timeout(const Duration(seconds: 2));
       } catch (_) {}
       try {
-        await closeInAppWebView().timeout(const Duration(seconds: 3));
+        await closeInAppWebView().timeout(const Duration(seconds: 2));
       } catch (_) {}
     } finally {
       closing.complete();
@@ -874,8 +926,10 @@ class OAuthService with WidgetsBindingObserver {
     required String code,
     required String codeVerifier,
   }) async {
+    final sw = Stopwatch()..start();
     final generation = _sessionGeneration;
     final tokenUrl = ApiUrl.oauthTokenUrl;
+    debugPrint('OAuth: Exchanging authorization code...');
 
     final response = await _dio.post(
       tokenUrl,
@@ -893,6 +947,7 @@ class OAuthService with WidgetsBindingObserver {
         },
       ),
     );
+    debugPrint('OAuth: Token exchange responded in ${sw.elapsedMilliseconds}ms');
 
     final body = response.data;
     if (body == null || (body is! Map<String, dynamic> && body is! Map)) {
@@ -918,35 +973,40 @@ class OAuthService with WidgetsBindingObserver {
       );
     });
 
-    // Fetch Platform user profile (gracefully fallback if endpoint structure differs)
-    User platformUser;
-    try {
-      platformUser = await fetchCurrentUser(
-        tokenResponse.accessToken,
-        tokenResponse: tokenResponse,
-      );
-    } catch (e) {
-      debugPrint('OAuth: fetchCurrentUser non-fatal error: $e');
-      platformUser = UserModel(
-        accessToken: tokenResponse.accessToken,
-        expiresIn: tokenResponse.expiresIn,
-        tokenType: tokenResponse.tokenType,
-        userId: '',
-        userName: 'Tickora User',
-        role: 'user',
-        privileges: const [],
-      );
-    }
-
-    // Verify CRM product access (non-fatal check so user is not blocked on valid login)
-    try {
-      final isCrmLaunchable = await verifyCrmProductAccess(tokenResponse.accessToken);
-      if (!isCrmLaunchable) {
-        debugPrint('OAuth: CRM product access check returned false, but proceeding with session');
-      }
-    } catch (e) {
-      debugPrint('OAuth: verifyCrmProductAccess non-fatal warning: $e');
-    }
+    // Fetch Platform user profile and check CRM product access in parallel
+    late User platformUser;
+    await Future.wait([
+      () async {
+        try {
+          platformUser = await fetchCurrentUser(
+            tokenResponse.accessToken,
+            tokenResponse: tokenResponse,
+          );
+        } catch (e) {
+          debugPrint('OAuth: fetchCurrentUser non-fatal error: $e');
+          platformUser = UserModel(
+            accessToken: tokenResponse.accessToken,
+            expiresIn: tokenResponse.expiresIn,
+            tokenType: tokenResponse.tokenType,
+            userId: '',
+            userName: 'Tickora User',
+            role: 'user',
+            privileges: const [],
+          );
+        }
+      }(),
+      () async {
+        try {
+          final isCrmLaunchable = await verifyCrmProductAccess(tokenResponse.accessToken);
+          if (!isCrmLaunchable) {
+            debugPrint('OAuth: CRM product access check returned false, but proceeding with session');
+          }
+        } catch (e) {
+          debugPrint('OAuth: verifyCrmProductAccess non-fatal warning: $e');
+        }
+      }(),
+    ]);
+    debugPrint('OAuth: Platform profile & access verified in ${sw.elapsedMilliseconds}ms');
 
     if (generation != _sessionGeneration) throw ApiException(message: 'Sign in was cancelled.');
     // Initialize CRM session & privileges
@@ -960,18 +1020,218 @@ class OAuthService with WidgetsBindingObserver {
       debugPrint('OAuth: initializeCrmSession non-fatal fallback: $e');
       crmUser = platformUser;
     }
+    debugPrint('OAuth: CRM session ready in ${sw.elapsedMilliseconds}ms');
 
     if (generation != _sessionGeneration) throw ApiException(message: 'Sign in was cancelled.');
     return crmUser;
   }
 
   // ──────────────────────────────────────────────────────────────────────────
-  // Token Refresh
+  // Token Refresh & Session Expiry Monitoring
   // ──────────────────────────────────────────────────────────────────────────
+
+  /// Determines whether a token-refresh failure confirms the session is invalid/expired.
+  static bool isPermanentRefreshError(Object error) {
+    if (error is! DioException) return false;
+    final status = error.response?.statusCode;
+    if (status == null) return false;
+    if (status == 401) return true;
+    if (status != 400 && status != 403) return false;
+
+    final data = error.response?.data;
+    final parts = <String>[];
+    Map? mapData;
+    if (data is Map) {
+      mapData = data;
+    } else if (data is String && data.trim().isNotEmpty) {
+      parts.add(data.toLowerCase());
+      try {
+        final decoded = jsonDecode(data);
+        if (decoded is Map) mapData = decoded;
+      } catch (_) {}
+    }
+
+    if (mapData != null) {
+      for (final key in const [
+        'errorCode',
+        'error',
+        'error_description',
+        'errorMessage',
+        'message',
+        'detail',
+        'title',
+      ]) {
+        final val = mapData[key];
+        if (val != null) parts.add(val.toString().toLowerCase());
+      }
+      for (final val in mapData.values) {
+        if (val != null) parts.add(val.toString().toLowerCase());
+      }
+    }
+    if (error.message != null) {
+      parts.add(error.message!.toLowerCase());
+    }
+
+    final errorStr = parts.join(' ');
+    const permanentSignals = [
+      'invalid_refresh_token',
+      'session_expired',
+      'user_not_active',
+      'invalid_grant',
+      'invalid_token',
+      'revoked',
+      'unauthorized',
+      'expired',
+      'refresh_token',
+      'refresh token',
+      'invalid_client',
+      'inactive',
+      'disabled',
+      'not active',
+      'token not found',
+      'session not found',
+      'bad credentials',
+    ];
+    if (permanentSignals.any(errorStr.contains)) {
+      return true;
+    }
+    if (status == 400 && mapData != null && mapData['error'] != null) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Starts monitoring token expiration while inside the authenticated app.
+  Future<void> startSessionMonitor() async {
+    _sessionMonitorActive = true;
+    await _scheduleSessionExpiryCheck();
+  }
+
+  /// Stops automatic session expiry timers without clearing tokens.
+  void stopSessionMonitor() {
+    _sessionMonitorActive = false;
+    _sessionExpiryTimer?.cancel();
+    _sessionExpiryTimer = null;
+  }
+
+  /// Marks any in-flight refresh/session work stale when an expired session logs out.
+  void invalidateSessionForExpiry() {
+    _sessionGeneration++;
+    stopSessionMonitor();
+  }
+
+  Future<void> _scheduleSessionExpiryCheck() async {
+    _sessionExpiryTimer?.cancel();
+    _sessionExpiryTimer = null;
+    if (!_sessionMonitorActive || _authorizationFlowActive || _isExchangingCode) {
+      return;
+    }
+
+    final generation = _sessionGeneration;
+    final token = await _tokenStorage.getAccessToken();
+    if (generation != _sessionGeneration || !_sessionMonitorActive) return;
+
+    if (token == null || token.trim().isEmpty) {
+      await _expireActiveSession(generation);
+      return;
+    }
+
+    final expiresAt = await _tokenStorage.getTokenExpirationTime();
+    if (generation != _sessionGeneration || !_sessionMonitorActive) return;
+    if (expiresAt == null) return;
+
+    final delay = expiresAt.difference(DateTime.now()) + const Duration(milliseconds: 50);
+    if (delay <= Duration.zero) {
+      await checkAndRefreshOrLogoutIfExpired();
+      return;
+    }
+
+    final cappedDelay = delay > const Duration(days: 7)
+        ? const Duration(days: 7)
+        : delay;
+    _sessionExpiryTimer = Timer(cappedDelay, () {
+      if (!_sessionMonitorActive || generation != _sessionGeneration) return;
+      checkAndRefreshOrLogoutIfExpired();
+    });
+  }
+
+  Future<void> _expireActiveSession(int generation) async {
+    if (generation != _sessionGeneration) return;
+    stopSessionMonitor();
+    await _tokenStorage.clearTokens();
+    if (_sharedPreferences.containsKey('token')) {
+      await _sharedPreferences.remove('token');
+    }
+    (_onSessionExpired ?? NavigationService.handleSessionExpired).call();
+  }
+
+  /// Checks active session expiry, silently renews when possible, and logs out if expired permanently.
+  Future<bool> checkAndRefreshOrLogoutIfExpired() async {
+    if (_inFlightSessionCheck != null) {
+      return await _inFlightSessionCheck!;
+    }
+    final check = _checkAndRefreshOrLogoutIfExpiredInternal();
+    _inFlightSessionCheck = check;
+    try {
+      return await check;
+    } finally {
+      _inFlightSessionCheck = null;
+    }
+  }
+
+  Future<bool> _checkAndRefreshOrLogoutIfExpiredInternal() async {
+    if (_authorizationFlowActive || _isExchangingCode) return true;
+    final generation = _sessionGeneration;
+    final token = await _tokenStorage.getAccessToken();
+    if (token == null || token.trim().isEmpty) {
+      await _expireActiveSession(generation);
+      return false;
+    }
+
+    final refresh = await _tokenStorage.getRefreshToken();
+    final hasRefreshToken = refresh != null && refresh.trim().isNotEmpty;
+    final isExpired = await _tokenStorage.isTokenExpired(
+      buffer: hasRefreshToken ? const Duration(seconds: 30) : Duration.zero,
+    );
+
+    if (!isExpired) {
+      if (_sessionMonitorActive && generation == _sessionGeneration) {
+        await _scheduleSessionExpiryCheck();
+      }
+      return true;
+    }
+
+    if (!hasRefreshToken) {
+      await _expireActiveSession(generation);
+      return false;
+    }
+
+    final refreshed = await refreshSessionOnStartup();
+    if (generation != _sessionGeneration) return false;
+    if (refreshed != null && refreshed.trim().isNotEmpty) {
+      if (_sessionMonitorActive) {
+        await _scheduleSessionExpiryCheck();
+      }
+      return true;
+    }
+
+    final remainingToken = await _tokenStorage.getAccessToken();
+    if (remainingToken == null || remainingToken.trim().isEmpty) {
+      await _expireActiveSession(generation);
+      return false;
+    }
+
+    return true;
+  }
 
   /// Refreshes the access token using the stored refresh token.
   /// Prevents concurrent refresh requests and race conditions using an in-flight Completer.
-  Future<String?> refreshToken() async {
+  Future<String?> refreshToken() => _refreshToken(notifySessionExpired: true);
+
+  /// Refreshes the access token without triggering route navigation on failure.
+  Future<String?> refreshSessionOnStartup() => _refreshToken(notifySessionExpired: false);
+
+  Future<String?> _refreshToken({bool notifySessionExpired = true}) async {
     if (_logoutRequest != null) return null;
     if (_inFlightRefresh != null) {
       return await _inFlightRefresh!.future;
@@ -1038,6 +1298,10 @@ class OAuthService with WidgetsBindingObserver {
         return null;
       }
 
+      if (_sessionMonitorActive) {
+        unawaited(_scheduleSessionExpiryCheck());
+      }
+
       flight.complete(tokenResponse.accessToken);
       return tokenResponse.accessToken;
     } catch (e) {
@@ -1046,28 +1310,14 @@ class OAuthService with WidgetsBindingObserver {
       if (generation != _sessionGeneration) return null;
 
       // Only clear tokens and force logout if the server explicitly confirmed
-      // the refresh token is revoked or invalid (e.g. invalid_grant).
+      // the refresh token is revoked or invalid (e.g. invalid_grant, 401, expired).
       // Network timeouts, offline state, or 5xx server errors must NOT log the user out!
-      bool isPermanentAuthFailure = false;
-      if (e is DioException) {
-        final status = e.response?.statusCode;
-        final data = e.response?.data;
-        final errorStr = (data is Map ? (data['errorCode'] ?? data['error'] ?? data['message'] ?? '') : (e.message ?? '')).toString().toLowerCase();
-        if ((status == 400 || status == 401) &&
-            (errorStr.contains('invalid_refresh_token') ||
-             errorStr.contains('session_expired') ||
-             errorStr.contains('user_not_active') ||
-             errorStr.contains('invalid_grant') ||
-             errorStr.contains('invalid_token') ||
-             errorStr.contains('revoked') ||
-             errorStr.contains('unauthorized'))) {
-          isPermanentAuthFailure = true;
-        }
-      }
-
-      if (isPermanentAuthFailure) {
+      if (isPermanentRefreshError(e)) {
+        stopSessionMonitor();
         await _tokenStorage.clearTokens();
-        NavigationService.handleSessionExpired();
+        if (notifySessionExpired) {
+          (_onSessionExpired ?? NavigationService.handleSessionExpired).call();
+        }
       }
       return null;
     } finally {
@@ -1089,6 +1339,7 @@ class OAuthService with WidgetsBindingObserver {
     final response = await _dio.get(
       meUrl,
       options: Options(
+        receiveTimeout: const Duration(seconds: 8),
         headers: {
           'Authorization': 'Bearer $accessToken',
           'Accept': 'application/json',
@@ -1192,6 +1443,7 @@ class OAuthService with WidgetsBindingObserver {
   Future<void> logout() {
     final previous = _logoutRequest;
     if (previous != null) return previous;
+    stopSessionMonitor();
     _sessionGeneration++;
     final result = _finishLogout();
     _logoutRequest = result.whenComplete(() => _logoutRequest = null);
@@ -1203,15 +1455,30 @@ class OAuthService with WidgetsBindingObserver {
       final token = await _tokenStorage.getAccessToken();
       await cancelAuthorizationFlow();
       if (token != null && token.isNotEmpty) {
-        await _dio.post(
-          ApiUrl.oauthLogoutUrl,
-          options: Options(
-            headers: {
-              'Authorization': 'Bearer $token',
-              'Accept': 'application/json',
-            },
-          ),
-        );
+        final logoutUrl = ApiUrl.oauthLogoutUrl;
+        debugPrint('OAuth: Calling logout endpoint: POST $logoutUrl');
+        if (!_hasCustomDio && sl.isRegistered<ApiClient>()) {
+          await sl<ApiClient>().post(
+            logoutUrl,
+            options: Options(
+              headers: {
+                'Authorization': 'Bearer $token',
+                'Accept': 'application/json',
+              },
+              extra: const {'isLogout': true},
+            ),
+          ).timeout(const Duration(seconds: 5));
+        } else {
+          await _dio.post(
+            logoutUrl,
+            options: Options(
+              headers: {
+                'Authorization': 'Bearer $token',
+                'Accept': 'application/json',
+              },
+            ),
+          ).timeout(const Duration(seconds: 5));
+        }
       }
     } catch (e) {
       debugPrint('OAuth: Logout API error (clearing local session anyway): $e');
@@ -1225,14 +1492,25 @@ class OAuthService with WidgetsBindingObserver {
         ]) {
           await _sharedPreferences.remove(key);
         }
+        for (final key in _sharedPreferences
+            .getKeys()
+            .where((k) =>
+                k.startsWith('cached_lead_sources_') ||
+                k.startsWith('cached_staff_dropdown_'))
+            .toList()) {
+          await _sharedPreferences.remove(key);
+        }
       });
+      await DropdownCacheHelper.clear();
       if (sl.isRegistered<PrivilegeService>()) {
         sl<PrivilegeService>().setPrivileges([], replace: true);
       }
+      LeadsBloc.clearCache();
     }
   }
 
   void dispose() {
+    stopSessionMonitor();
     _authorizationTimer?.cancel();
     _browserReturnTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);

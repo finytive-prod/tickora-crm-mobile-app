@@ -20,6 +20,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:crm_mobile/injection/injection.dart';
 import 'package:crm_mobile/core/services/privilege_service.dart';
 import 'package:crm_mobile/repositories/followups_repository.dart';
+import 'package:crm_mobile/usecases/get_lead_sources_usecase.dart';
+import 'package:crm_mobile/usecases/get_staff_users_usecase.dart';
+import 'package:crm_mobile/core/utils/dropdown_cache_helper.dart';
 
 class AddLeadScreen extends StatefulWidget {
   final LeadDetail? leadToEdit;
@@ -188,12 +191,70 @@ class _AddLeadScreenState extends State<AddLeadScreen> {
   }
 
   String? _currentUserId;
+  List<StaffUser> _directOwners = [];
+  bool _hasFreshDirectSources = false;
 
   void _loadCurrentUser() {
     if (sl.isRegistered<SharedPreferences>()) {
       final prefs = sl<SharedPreferences>();
       _currentUserId = prefs.getString('userId');
     }
+    final cachedOwners = DropdownCacheHelper.loadCachedOwners();
+    if (cachedOwners.isNotEmpty) {
+      _directOwners = cachedOwners;
+      _cachedOwners = cachedOwners;
+    }
+    final cachedSources = LeadsBloc.cachedSources;
+    final persistedSources = (cachedSources != null && cachedSources.isNotEmpty)
+        ? cachedSources
+        : DropdownCacheHelper.loadCachedSources();
+    if (persistedSources.isNotEmpty) {
+      _cachedSources = List<LeadSource>.from(persistedSources);
+    }
+    _fetchOwnersDirectly();
+    _fetchSourcesDirectly();
+  }
+
+  Future<void> _fetchSourcesDirectly() async {
+    if (!sl.isRegistered<GetLeadSourcesUseCase>()) return;
+    try {
+      final res = await sl<GetLeadSourcesUseCase>()().timeout(
+        const Duration(seconds: 42),
+      );
+      res.fold((_) {}, (sources) {
+        if (sources.isNotEmpty) {
+          DropdownCacheHelper.saveCachedSources(sources);
+          if (mounted) {
+            setState(() {
+              _hasFreshDirectSources = true;
+              _cachedSources = sources;
+            });
+          }
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _fetchOwnersDirectly() async {
+    if (!sl.isRegistered<GetStaffUsersUseCase>()) return;
+    try {
+      final res = await sl<GetStaffUsersUseCase>()().timeout(
+        const Duration(seconds: 42),
+      );
+      res.fold((_) {}, (users) {
+        if (users.isNotEmpty) {
+          DropdownCacheHelper.saveCachedOwners(users);
+        }
+        if (mounted) {
+          setState(() {
+            _directOwners = users;
+            if (users.isNotEmpty) {
+              _cachedOwners = users;
+            }
+          });
+        }
+      });
+    } catch (_) {}
   }
 
   @override
@@ -235,9 +296,7 @@ class _AddLeadScreenState extends State<AddLeadScreen> {
     if (!isLoaded || currentState.statuses.isEmpty) {
       context.read<LeadsBloc>().add(FetchLeadStatuses());
     }
-    if (!isLoaded || currentState.sources.isEmpty) {
-      context.read<LeadsBloc>().add(FetchLeadSources());
-    }
+    context.read<LeadsBloc>().add(const FetchLeadSources(forceRefresh: true));
     if (!isLoaded || currentState.priorities.isEmpty) {
       context.read<LeadsBloc>().add(FetchLeadPriorities());
     }
@@ -972,7 +1031,7 @@ class _AddLeadScreenState extends State<AddLeadScreen> {
             child: ElevatedButton(
               onPressed: isLoading ? null : _onSaveLead,
               style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primary,
+                backgroundColor: AppColors.buttonPrimary,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(8),
                 ),
@@ -1046,7 +1105,7 @@ class _AddLeadScreenState extends State<AddLeadScreen> {
                   return ElevatedButton(
                     onPressed: isLoading ? null : _onSaveLead,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primary,
+                      backgroundColor: AppColors.buttonPrimary,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(8),
                       ),
@@ -1088,7 +1147,7 @@ class _AddLeadScreenState extends State<AddLeadScreen> {
               child: ElevatedButton(
                 onPressed: isLoading ? null : _onSaveLead,
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primary,
+                  backgroundColor: AppColors.buttonPrimary,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(8),
                   ),
@@ -1134,7 +1193,7 @@ class _AddLeadScreenState extends State<AddLeadScreen> {
           child: ElevatedButton(
             onPressed: _nextPage,
             style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
+              backgroundColor: AppColors.buttonPrimary,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(8),
               ),
@@ -1191,7 +1250,7 @@ class _AddLeadScreenState extends State<AddLeadScreen> {
               child: ElevatedButton(
                 onPressed: _nextPage,
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primary,
+                  backgroundColor: AppColors.buttonPrimary,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(8),
                   ),
@@ -1227,7 +1286,9 @@ class _AddLeadScreenState extends State<AddLeadScreen> {
 
     if (state is LeadsLoaded) {
       if (state.statuses.isNotEmpty) _cachedStatuses = state.statuses;
-      if (state.sources.isNotEmpty) _cachedSources = state.sources;
+      if (state.sources.isNotEmpty && !_hasFreshDirectSources) {
+        _cachedSources = state.sources;
+      }
       if (state.priorities.isNotEmpty) _cachedPriorities = state.priorities;
       if (state.owners.isNotEmpty) _cachedOwners = state.owners;
     }
@@ -1235,16 +1296,20 @@ class _AddLeadScreenState extends State<AddLeadScreen> {
     final statusesToUse = (state is LeadsLoaded && state.statuses.isNotEmpty)
         ? state.statuses
         : _cachedStatuses;
-    final sourcesToUse = (state is LeadsLoaded && state.sources.isNotEmpty)
-        ? state.sources
-        : _cachedSources;
+    final sourcesToUse = _hasFreshDirectSources
+        ? _cachedSources
+        : ((state is LeadsLoaded && state.sources.isNotEmpty)
+            ? state.sources
+            : _cachedSources);
     final prioritiesToUse =
         (state is LeadsLoaded && state.priorities.isNotEmpty)
         ? state.priorities
         : _cachedPriorities;
-    final ownersToUse = (state is LeadsLoaded && state.owners.isNotEmpty)
-        ? state.owners
-        : _cachedOwners;
+    final ownersToUse = sl.isRegistered<GetStaffUsersUseCase>()
+        ? _directOwners
+        : ((state is LeadsLoaded && state.owners.isNotEmpty)
+            ? state.owners
+            : _cachedOwners);
 
     statusItems = statusesToUse
         .map(
@@ -1270,59 +1335,16 @@ class _AddLeadScreenState extends State<AddLeadScreen> {
           ),
         )
         .toList();
-    final canAssign = sl<PrivilegeService>().canAssignLeads();
-    List<StaffUser> orderedOwners;
+    final Set<String> seenIds = {};
+    final List<StaffUser> orderedOwners = ownersToUse
+        .where((o) => o.userId.trim().isNotEmpty && seenIds.add(o.userId))
+        .toList();
 
-    if (canAssign) {
-      final Set<String> seenIds = {};
-      orderedOwners =
-          ownersToUse.where((o) {
-            if (seenIds.contains(o.userId)) return false;
-            seenIds.add(o.userId);
-            return true;
-          }).toList()..sort(
-            (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
-          );
-    } else {
-      String assignedId = widget.leadToEdit?.ownerUserId?.trim() ?? '';
-      String assignedName = widget.leadToEdit?.ownerUserName?.trim() ?? '';
+    final canAssign = orderedOwners.length > 1 ||
+        (orderedOwners.isNotEmpty && sl<PrivilegeService>().canAssignLeads());
 
-      if (assignedId.isEmpty && assignedName.isNotEmpty) {
-        final match = ownersToUse
-            .where(
-              (o) => o.name.trim().toLowerCase() == assignedName.toLowerCase(),
-            )
-            .toList();
-        if (match.isNotEmpty) {
-          assignedId = match.first.userId;
-        } else {
-          assignedId = assignedName;
-        }
-      }
-
-      if (assignedName.isEmpty && assignedId.isNotEmpty) {
-        final match = ownersToUse
-            .where((o) => o.userId.trim() == assignedId)
-            .toList();
-        if (match.isNotEmpty) assignedName = match.first.name;
-      }
-
-      if (widget.leadToEdit == null) {
-        if (assignedId.isEmpty) assignedId = _currentUserId ?? '';
-        if (assignedName.isEmpty) {
-          assignedName = sl.isRegistered<SharedPreferences>()
-              ? (sl<SharedPreferences>().getString('userName') ??
-                    'Assigned Staff')
-              : 'Assigned Staff';
-        }
-      }
-
-      if (assignedId.isEmpty)
-        assignedId = assignedName.isNotEmpty ? assignedName : 'unassigned';
-      if (assignedName.isEmpty) assignedName = 'Unassigned';
-
-      _selectedOwner = assignedId;
-      orderedOwners = [StaffUser(userId: assignedId, name: assignedName)];
+    if (_selectedOwner == null && !canAssign && orderedOwners.length == 1) {
+      _selectedOwner = orderedOwners.first.userId;
     }
 
     ownerItems = orderedOwners

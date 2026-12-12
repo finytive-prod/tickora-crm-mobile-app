@@ -169,7 +169,9 @@ class AppUpdateService {
 
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       try {
-        final updateInfo = await InAppUpdate.checkForUpdate();
+        final updateInfo = await InAppUpdate.checkForUpdate().timeout(
+          const Duration(seconds: 3),
+        );
         if (updateInfo.updateAvailability == UpdateAvailability.updateAvailable) {
           final playStoreBuildCode = updateInfo.availableVersionCode;
           if (playStoreBuildCode != null && playStoreBuildCode > 0) {

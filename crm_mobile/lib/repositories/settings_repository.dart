@@ -28,6 +28,7 @@ abstract class SettingsRepository {
 
   Future<Either<Failure, List<LeadSource>>> getLeadSources();
   Future<Either<Failure, void>> createLeadSource(Map<String, dynamic> sourceData);
+  Future<Either<Failure, void>> updateLeadSource(String id, Map<String, dynamic> sourceData);
   Future<Either<Failure, void>> deleteLeadSource(String id);
   Future<Either<Failure, List<String>>> getLeadSourceCategories();
 
@@ -222,22 +223,189 @@ class SettingsRepositoryImpl implements SettingsRepository {
     }
   }
 
+  bool _shouldStopSourceFallback(Object error) {
+    int? statusCode;
+    if (error is DioException) {
+      if (error.type != DioExceptionType.badResponse) {
+        return true;
+      }
+      statusCode = error.response?.statusCode;
+    } else if (error is ApiException) {
+      if (ErrorHandler.isNetworkMessage(error.message) ||
+          ErrorHandler.isServerDownMessage(error.message)) {
+        return true;
+      }
+      statusCode = error.statusCode;
+      if (statusCode == null) return true;
+    }
+    return statusCode == 401 || (statusCode != null && statusCode >= 500);
+  }
+
+  List<dynamic> _extractListFromData(
+    dynamic raw, {
+    List<String> keys = const ['content', 'sources', 'items', 'records', 'data'],
+  }) {
+    if (raw is List) return raw;
+    if (raw is Map) {
+      for (final key in keys) {
+        final nested = raw[key];
+        if (nested is List) return nested;
+        if (nested is Map) {
+          final deep = _extractListFromData(nested, keys: keys);
+          if (deep.isNotEmpty) return deep;
+        }
+      }
+    }
+    return const [];
+  }
+
+  List<LeadSource> _parseSourcesPayload(dynamic body, int? statusCode) {
+    if (body is List) {
+      return _dedupeSources(body.map(LeadSourceModel.fromJson));
+    }
+    if (body is Map) {
+      final isOk = body['success'] == true ||
+          body['statusCode'] == 200 ||
+          statusCode == 200;
+      if (isOk && body['data'] != null) {
+        final rawList = _extractListFromData(body['data']);
+        return _dedupeSources(rawList.map(LeadSourceModel.fromJson));
+      }
+    }
+    return const [];
+  }
+
+  List<LeadSource> _extractSourcesFromLeadsPayload(dynamic body, int? statusCode) {
+    if (body is! Map && body is! List) return const [];
+    if (body is Map) {
+      final isOk = body['success'] == true ||
+          body['statusCode'] == 200 ||
+          statusCode == 200;
+      if (!isOk || body['data'] == null) return const [];
+    }
+    final rawLeads = body is List
+        ? body
+        : _extractListFromData(
+            body['data'],
+            keys: const ['leads', 'content', 'items', 'records', 'data'],
+          );
+    final extracted = <LeadSource>[];
+    for (final item in rawLeads) {
+      if (item is! Map) continue;
+      if (item['source'] != null) {
+        extracted.add(LeadSourceModel.fromJson(item['source']));
+      } else if (item['sourceId'] != null || item['sourceName'] != null) {
+        extracted.add(LeadSourceModel.fromJson({
+          'id': item['sourceId'] ?? item['sourceName'],
+          'name': item['sourceName'] ?? item['sourceId'],
+        }));
+      }
+    }
+    final deduped = _dedupeSources(extracted)
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return deduped;
+  }
+
+  List<LeadSource> _dedupeSources(Iterable<LeadSource> items) {
+    final seen = <String>{};
+    final result = <LeadSource>[];
+    for (final s in items) {
+      final id = s.id.trim();
+      final name = s.name.trim();
+      if (id.isNotEmpty && name.isNotEmpty && seen.add(id)) {
+        result.add(s);
+      }
+    }
+    return result;
+  }
+
   @override
   Future<Either<Failure, List<LeadSource>>> getLeadSources() async {
-    try {
-      final leadsBaseUrl = _leadsBaseUrl;
-      final response = await apiClient.get('$leadsBaseUrl/lead-settings/sources');
-      final body = response.data;
-      if (body['success'] == true && body['data'] != null) {
-        final List<dynamic> content = body['data'];
-        final sources = content.map((json) => LeadSourceModel.fromJson(json)).toList();
-        return Right(sources);
-      } else {
-        throw ApiException(message: body['message'] ?? 'Failed to load lead sources');
+    final leadsBaseUrl = _leadsBaseUrl;
+    final candidates = [
+      '$leadsBaseUrl/lead-settings/sources',
+      '$leadsBaseUrl/lead-settings/sources?isActive=true',
+      '$leadsBaseUrl/leads/sources',
+      '$leadsBaseUrl/lead-settings/sources/dropdown',
+      '$leadsBaseUrl/lead-settings/sources/active',
+    ];
+    Object? lastError;
+
+    final slowTimeout = Options(
+      sendTimeout: const Duration(seconds: 25),
+      receiveTimeout: const Duration(seconds: 25),
+    );
+
+    for (final endpoint in candidates) {
+      try {
+        final response = await apiClient.get(endpoint, options: slowTimeout);
+        final body = response.data;
+        final sources = _parseSourcesPayload(body, response.statusCode);
+        if (sources.isNotEmpty) {
+          return Right(sources);
+        }
+        if (body is Map &&
+            body['success'] == false &&
+            lastError == null) {
+          lastError = ApiException(
+            message: body['message']?.toString() ?? 'Failed to load lead sources',
+            statusCode: response.statusCode,
+          );
+        }
+      } catch (e) {
+        lastError = e;
+        if (_shouldStopSourceFallback(e)) {
+          return Left(
+            ErrorHandler.mapExceptionToFailure(
+              e is Exception ? e : Exception(e.toString()),
+            ),
+          );
+        }
       }
-    } on Exception catch (e) {
-      return Left(ErrorHandler.mapExceptionToFailure(e));
     }
+
+    // Non-admin roles may get 403 on settings endpoints; derive sources from accessible leads.
+    for (final call in [
+      () => apiClient.get(
+            '$leadsBaseUrl/leads',
+            queryParameters: {'page': 0, 'size': 50},
+            options: slowTimeout,
+          ),
+      () => apiClient.post(
+            '$leadsBaseUrl/leads/filter',
+            queryParameters: {'page': 0, 'size': 50},
+            data: const <String, dynamic>{},
+            options: slowTimeout,
+          ),
+    ]) {
+      try {
+        final response = await call();
+        final sources = _extractSourcesFromLeadsPayload(
+          response.data,
+          response.statusCode,
+        );
+        if (sources.isNotEmpty) {
+          return Right(sources);
+        }
+      } catch (e) {
+        if (_shouldStopSourceFallback(e)) {
+          return Left(
+            ErrorHandler.mapExceptionToFailure(
+              e is Exception ? e : Exception(e.toString()),
+            ),
+          );
+        }
+      }
+    }
+
+    if (lastError != null) {
+      return Left(
+        ErrorHandler.mapExceptionToFailure(
+          lastError is Exception ? lastError : Exception(lastError.toString()),
+        ),
+      );
+    }
+    return const Right([]);
   }
 
   @override
@@ -254,6 +422,32 @@ class SettingsRepositoryImpl implements SettingsRepository {
         return const Right(null);
       } else {
         throw ApiException(message: body['message'] ?? 'Failed to create lead source');
+      }
+    } on Exception catch (e) {
+      return Left(ErrorHandler.mapExceptionToFailure(e));
+    }
+  }
+
+  @override
+  Future<Either<Failure, void>> updateLeadSource(
+    String id,
+    Map<String, dynamic> sourceData,
+  ) async {
+    try {
+      final leadsBaseUrl = _leadsBaseUrl;
+      final response = await apiClient.put(
+        '$leadsBaseUrl/lead-settings/sources/$id',
+        data: sourceData,
+      );
+
+      final body = response.data;
+      if (body != null &&
+          (body['success'] == true || body['statusCode'] == 200)) {
+        return const Right(null);
+      } else {
+        throw ApiException(
+          message: body?['message'] ?? 'Failed to update lead source',
+        );
       }
     } on Exception catch (e) {
       return Left(ErrorHandler.mapExceptionToFailure(e));

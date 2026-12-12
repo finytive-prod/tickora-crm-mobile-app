@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:crm_mobile/core/network/error_handler.dart';
 import 'package:crm_mobile/core/theme/app_colors.dart';
 import 'package:crm_mobile/injection/injection.dart';
 import 'package:crm_mobile/blocs/staff_bloc.dart';
@@ -195,7 +196,7 @@ class _StaffListViewState extends State<_StaffListView> {
       floatingActionButton: sl<PrivilegeService>().hasPrivilege('STAFF_CREATE')
           ? FloatingActionButton(
               onPressed: _openAddStaffBottomSheet,
-              backgroundColor: AppColors.primary,
+              backgroundColor: AppColors.buttonPrimary,
               elevation: 4,
               shape: const CircleBorder(),
               child: const Icon(Icons.add, color: Colors.white, size: 28),
@@ -312,7 +313,7 @@ class _StaffListViewState extends State<_StaffListView> {
                 }
                 if (state is StaffError) {
                   final err = state.message;
-                  if (err.contains('503') || err.toLowerCase().contains('service unavailable')) {
+                  if (ErrorHandler.isServerDownMessage(err)) {
                     return ServerError503Widget(
                       onRetry: () => context.read<StaffBloc>().add(
                         FetchStaffMembers(status: _selectedStatus),

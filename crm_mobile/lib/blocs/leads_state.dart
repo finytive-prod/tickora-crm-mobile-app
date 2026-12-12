@@ -38,6 +38,7 @@ class LeadsLoaded extends LeadsState {
   final bool isLoadingMore;
   final String? searchQuery;
   final LeadFilterParams? filterParams;
+  final LeadOwnershipFilter? ownershipFilter;
 
   const LeadsLoaded(
     this.leads, {
@@ -55,6 +56,7 @@ class LeadsLoaded extends LeadsState {
     this.isLoadingMore = false,
     this.searchQuery,
     this.filterParams,
+    this.ownershipFilter,
   });
 
   LeadsLoaded copyWith({
@@ -76,6 +78,7 @@ class LeadsLoaded extends LeadsState {
     String? searchQuery,
     LeadFilterParams? filterParams,
     bool clearFilterParams = false,
+    LeadOwnershipFilter? ownershipFilter,
   }) {
     return LeadsLoaded(
       leads ?? this.leads,
@@ -93,6 +96,7 @@ class LeadsLoaded extends LeadsState {
       isLoadingMore: isLoadingMore ?? this.isLoadingMore,
       searchQuery: searchQuery ?? this.searchQuery,
       filterParams: clearFilterParams ? null : (filterParams ?? this.filterParams),
+      ownershipFilter: ownershipFilter ?? this.ownershipFilter,
     );
   }
 
@@ -113,6 +117,7 @@ class LeadsLoaded extends LeadsState {
     isLoadingMore,
     searchQuery,
     filterParams,
+    ownershipFilter,
   ];
 }
 
