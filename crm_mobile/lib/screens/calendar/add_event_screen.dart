@@ -301,7 +301,7 @@ class _AddEventScreenState extends State<AddEventScreen> {
                     return ElevatedButton(
                       onPressed: _saveEvent,
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.primary,
+                        backgroundColor: AppColors.buttonPrimary,
                         padding: const EdgeInsets.symmetric(vertical: 16),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                       ),

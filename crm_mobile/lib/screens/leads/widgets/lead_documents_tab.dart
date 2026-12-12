@@ -14,6 +14,7 @@ import 'package:crm_mobile/blocs/leads_bloc.dart';
 import 'package:crm_mobile/blocs/leads_event.dart';
 import 'package:crm_mobile/blocs/leads_state.dart';
 import 'package:crm_mobile/injection/injection.dart';
+import 'package:crm_mobile/core/services/privilege_service.dart';
 import 'package:crm_mobile/core/network/api_client.dart';
 import 'package:crm_mobile/core/network/api_constants.dart';
 import 'package:crm_mobile/repositories/leads_repository.dart';
@@ -22,6 +23,10 @@ class LeadDocumentsTab extends StatelessWidget {
   final LeadDetailsLoaded state;
 
   const LeadDocumentsTab({super.key, required this.state});
+
+  bool get _canDeleteLead =>
+      sl.isRegistered<PrivilegeService>() &&
+      sl<PrivilegeService>().hasPrivilege('LEAD_DELETE');
 
   @override
   Widget build(BuildContext context) {
@@ -87,7 +92,7 @@ class LeadDocumentsTab extends StatelessWidget {
                   height: 48,
                   child: ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primary,
+                      backgroundColor: AppColors.buttonPrimary,
                       foregroundColor: Colors.white,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(10),
@@ -303,7 +308,7 @@ class LeadDocumentsTab extends StatelessWidget {
                     tooltip: 'Download',
                     onPressed: () => _downloadAttachment(context, doc),
                   ),
-                  if (!doc.id.startsWith('cf_'))
+                  if (!doc.id.startsWith('cf_') && _canDeleteLead)
                     IconButton(
                       icon: const Icon(Icons.delete_outline_rounded, color: AppColors.primary, size: 22),
                       tooltip: 'Delete',
@@ -320,6 +325,7 @@ class LeadDocumentsTab extends StatelessWidget {
 }
 
   void _confirmDeleteAttachment(BuildContext context, Attachment doc) {
+    if (!_canDeleteLead) return;
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -345,7 +351,7 @@ class LeadDocumentsTab extends StatelessWidget {
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
+              backgroundColor: AppColors.buttonPrimary,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
             ),
             onPressed: () {

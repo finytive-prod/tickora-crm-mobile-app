@@ -148,7 +148,7 @@ class ForceUpdateScreen extends StatelessWidget {
                       }
                     },
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primary,
+                      backgroundColor: AppColors.buttonPrimary,
                       foregroundColor: AppColors.white,
                       elevation: 2,
                       shape: RoundedRectangleBorder(

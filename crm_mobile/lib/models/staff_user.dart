@@ -23,18 +23,28 @@ class StaffUser
     final id = rawUserId.trim().isNotEmpty
         ? rawUserId
         : (json['id']?.toString() ??
+            json['staffId']?.toString() ??
             json['uuid']?.toString() ??
             json['userUuid']?.toString() ??
+            json['value']?.toString() ??
             '');
 
     final rawName = json['name']?.toString() ?? '';
     String name = rawName.trim().isNotEmpty
         ? rawName
-        : (json['fullName']?.toString() ?? '');
+        : (json['fullName']?.toString() ??
+            json['userName']?.toString() ??
+            json['displayName']?.toString() ??
+            json['label']?.toString() ??
+            '');
     if (name.trim().isEmpty) {
-      name = json['username']?.toString() ??
-          json['staffName']?.toString() ??
-          '';
+      final full =
+          '${json['firstName'] ?? ''} ${json['lastName'] ?? ''}'.trim();
+      name = full.isNotEmpty
+          ? full
+          : (json['username']?.toString() ??
+              json['staffName']?.toString() ??
+              '');
     }
 
     final rawEmail = json['email']?.toString() ??

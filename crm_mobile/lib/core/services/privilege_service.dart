@@ -26,7 +26,7 @@ class PrivilegeService extends ChangeNotifier {
         if (cached != null && cached.isNotEmpty) {
           _privileges = cached
               .map((e) => e.trim().toUpperCase())
-              .where((e) => e.isNotEmpty && e != 'LEAD_ASSIGN' && e != 'LEADS_ASSIGN')
+              .where((e) => e.isNotEmpty)
               .toList();
           _hasLoadedFromCache = true;
           logger.i('Loaded ${_privileges.length} privileges from cache');
@@ -73,7 +73,7 @@ class PrivilegeService extends ChangeNotifier {
   void setPrivileges(List<String> privs, {bool replace = false}) {
     final clean = privs
         .map((e) => e.trim().toUpperCase())
-        .where((e) => e.isNotEmpty && e != 'LEAD_ASSIGN' && e != 'LEADS_ASSIGN')
+        .where((e) => e.isNotEmpty)
         .toList();
     if (replace) {
       _privileges = clean.toSet().toList();
@@ -149,6 +149,12 @@ class PrivilegeService extends ChangeNotifier {
           if (module.contains('STATUS')) {
             aliases.addAll(['LEAD_STATUS', 'LEAD_STATUSES']);
           }
+          if (module.contains('CALL')) {
+            aliases.addAll(['CALL', 'CALLS', 'CALL_LOG', 'CALL_LOGS']);
+          }
+          if (module.contains('BLOCK')) {
+            aliases.addAll(['BLOCK', 'BLOCKLIST', 'BLOCKLISTS']);
+          }
 
           final bool hasRead = item['read'] == true;
           final bool hasCreate = item['create'] == true;
@@ -185,8 +191,6 @@ class PrivilegeService extends ChangeNotifier {
         }
         if (item['privilegeName'] != null) addPrivilege(item['privilegeName'].toString());
         if (item['authority'] != null) addPrivilege(item['authority'].toString());
-        if (item['role'] != null) addPrivilege(item['role'].toString());
-        if (item['roleCode'] != null) addPrivilege(item['roleCode'].toString());
         if (item['privileges'] is List) {
           for (final sub in item['privileges'] as List) {
             processItem(sub);
@@ -237,15 +241,6 @@ class PrivilegeService extends ChangeNotifier {
   }
 
   bool hasPrivilege(String feature) {
-    if (isAdminOrSuperAdmin()) return true;
-
-    if (_privileges.any((p) {
-      final up = p.toUpperCase();
-      return up == '*' || up == 'ALL' || up.contains('SUPERADMIN') || up.contains('ADMIN');
-    })) {
-      return true;
-    }
-
     if (_privileges.isEmpty) {
       return false;
     }
@@ -281,26 +276,10 @@ class PrivilegeService extends ChangeNotifier {
       }
     }
 
-    if (target.contains('BLOCKLIST')) {
-      if (_privileges.any((p) => p.contains('BLOCK'))) return true;
-    }
-    if (target.contains('CALL')) {
-      if (_privileges.any((p) => p.contains('CALL'))) return true;
-      if (_privileges.contains('DASHBOARD_READ') ||
-          _privileges.contains('LEAD_READ') ||
-          _privileges.contains('LEADS_READ')) {
-        return true;
-      }
-    }
-
     return false;
   }
 
   bool canAssignLeads() {
-    // Admin and Superadmin roles can always assign leads
-    if (isAdminOrSuperAdmin()) return true;
-
-    // For other roles, assign permission is strictly based on the Assigned Leads privilege
     return hasPrivilege('LEAD_ASSIGNMENTS_READ') ||
         hasPrivilege('LEAD_ASSIGNMENTS_UPDATE') ||
         hasPrivilege('LEAD_ASSIGNMENTS_CREATE') ||

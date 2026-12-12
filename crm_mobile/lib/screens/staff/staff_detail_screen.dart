@@ -319,7 +319,7 @@ class _StaffDetailViewState extends State<_StaffDetailView> {
                         children: [
                           _buildInfoRow(Icons.badge_outlined, 'Full Name', _staff.fullName),
                           _buildInfoRow(Icons.wc_outlined, 'Gender', _staff.gender ?? 'N/A'),
-                          _buildInfoRow(Icons.work_outline, 'Role(s)', _staff.roles.isNotEmpty ? _staff.roles.join(', ') : 'N/A'),
+                          _buildInfoRow(Icons.work_outline, 'Role', _staff.roles.isNotEmpty ? _staff.roles.join(', ') : 'N/A'),
                           _buildInfoRow(Icons.assignment_ind_outlined, 'Designation', _staff.designation ?? 'N/A'),
                           _buildInfoRow(Icons.verified_user_outlined, 'Default User', _staff.isDefault == true ? 'Yes' : 'No'),
                         ],
@@ -345,22 +345,44 @@ class _StaffDetailViewState extends State<_StaffDetailView> {
                             value: _staff.phone.isNotEmpty ? _staff.phone : 'N/A',
                             isVerified: _staff.phoneVerified,
                           ),
-                          _buildInfoRow(Icons.numbers, 'User Code', _staff.userCode.isNotEmpty ? _staff.userCode : 'N/A'),
+                          // _buildInfoRow(Icons.numbers, 'User Code', _staff.userCode.isNotEmpty ? _staff.userCode : 'N/A'),
                           _buildInfoRow(Icons.calendar_today_outlined, 'Date of Joining', _formatDate(_staff.joiningDate)),
-                          if (_staff.organizationId != null && _staff.organizationId!.isNotEmpty)
-                            _buildInfoRow(Icons.corporate_fare_outlined, 'Organization ID', _staff.organizationId!),
+                          // if (_staff.organizationId != null && _staff.organizationId!.isNotEmpty)
+                          //   _buildInfoRow(Icons.corporate_fare_outlined, 'Organization ID', _staff.organizationId!),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+
+                      // Call Target & Time Section
+                      _buildSectionCard(
+                        title: 'Call Target & Time',
+                        icon: Icons.track_changes_outlined,
+                        children: [
+                          _buildInfoRow(
+                            Icons.call_outlined,
+                            'Call Target',
+                            _staff.callTarget != null ? '${_staff.callTarget}' : 'N/A',
+                          ),
+                          _buildInfoRow(
+                            Icons.timer_outlined,
+                            'Call Time Target',
+                            (_staff.callTimeTarget != null &&
+                                    _staff.callTimeTarget!.trim().isNotEmpty)
+                                ? _staff.callTimeTarget!.trim()
+                                : 'N/A',
+                          ),
                         ],
                       ),
                       const SizedBox(height: 16),
 
                       // Account & Activity Section
                       _buildSectionCard(
-                        title: 'Account Activity & Timestamps',
+                        title: 'Account Timestamp',
                         icon: Icons.history_outlined,
                         children: [
-                          _buildInfoRow(Icons.toggle_on_outlined, 'Account Status', _staff.accountStatus),
+                          // _buildInfoRow(Icons.toggle_on_outlined, 'Account Status', _staff.accountStatus),
                           _buildInfoRow(Icons.add_circle_outline, 'Created At', _formatDateTime(_staff.createdAt)),
-                          _buildInfoRow(Icons.update_outlined, 'Updated At', _formatDateTime(_staff.updatedAt)),
+                          // _buildInfoRow(Icons.update_outlined, 'Updated At', _formatDateTime(_staff.updatedAt)),
                         ],
                       ),
                       const SizedBox(height: 24),

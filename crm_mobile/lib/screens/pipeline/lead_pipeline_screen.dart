@@ -131,12 +131,12 @@ class _LeadPipelineScreenState extends State<LeadPipelineScreen> {
     final sourceStatus = sourceCol.status;
 
     if (sourceStatus.level == 3 && targetStatus.level == 1) {
-      final isAdmin = sl<PrivilegeService>().isAdminOrSuperAdmin();
-      if (!isAdmin) {
+      final canUpdate = sl<PrivilegeService>().hasPrivilege('LEAD_UPDATE');
+      if (!canUpdate) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('Only Admin and Super Admin can move a lead from Stage 3 to Stage 1.'),
+              content: Text('You do not have permission to move a lead from Stage 3 to Stage 1.'),
               backgroundColor: AppColors.primary,
             ),
           );
@@ -663,7 +663,7 @@ class _LeadPipelineScreenState extends State<LeadPipelineScreen> {
             const SizedBox(height: 16),
             ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primary,
+                backgroundColor: AppColors.buttonPrimary,
                 foregroundColor: Colors.white,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               ),

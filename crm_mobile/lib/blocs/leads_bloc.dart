@@ -1,7 +1,10 @@
 import 'package:crm_mobile/models/lead.dart';
+import 'package:crm_mobile/models/staff_user.dart';
 import 'package:crm_mobile/models/custom_field.dart';
 import 'package:crm_mobile/models/lead_form_layout.dart';
 import 'package:crm_mobile/models/lead_filter_params.dart';
+import 'package:crm_mobile/injection/injection.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:crm_mobile/usecases/update_lead_active_status_usecase.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:crm_mobile/usecases/get_leads_usecase.dart';
@@ -25,6 +28,7 @@ import 'package:crm_mobile/blocs/leads_event.dart';
 import 'package:crm_mobile/blocs/leads_state.dart';
 import 'package:crm_mobile/core/services/notification_service.dart';
 import 'package:crm_mobile/core/services/auto_call_recording_uploader.dart';
+import 'package:crm_mobile/core/utils/dropdown_cache_helper.dart';
 
 class LeadsBloc extends Bloc<LeadsEvent, LeadsState> {
   final GetLeadsUseCase getLeadsUseCase;
@@ -48,15 +52,58 @@ class LeadsBloc extends Bloc<LeadsEvent, LeadsState> {
 
   static List<dynamic>? _cachedStatuses;
   static List<LeadSource>? _cachedSources;
+  static List<LeadSource>? _cachedDerivedSources;
   static List<String>? _cachedPriorities;
   static List<dynamic>? _cachedOwners;
   static List<CustomField>? _cachedCustomFields;
   static List<FixedField>? _cachedFixedFields;
+  static List<Lead>? _cachedLeads;
 
   static List<dynamic>? get cachedStatuses => _cachedStatuses;
-  static List<LeadSource>? get cachedSources => _cachedSources;
+  static List<LeadSource>? get cachedSources =>
+      (_cachedSources != null && _cachedSources!.isNotEmpty)
+          ? _cachedSources
+          : _cachedDerivedSources;
   static List<String>? get cachedPriorities => _cachedPriorities;
   static List<dynamic>? get cachedOwners => _cachedOwners;
+
+  static void updateCachedSources(List<LeadSource> sources) {
+    if (sources.isEmpty) return;
+    _cachedSources = List<LeadSource>.from(sources);
+    _cachedDerivedSources = null;
+    DropdownCacheHelper.saveCachedSources(_cachedSources!);
+  }
+
+  static void invalidateSourcesCache() {
+    _cachedSources = null;
+    _cachedDerivedSources = null;
+  }
+
+  static void clearCache() {
+    _cachedStatuses = null;
+    _cachedSources = null;
+    _cachedDerivedSources = null;
+    _cachedPriorities = null;
+    _cachedOwners = null;
+    _cachedCustomFields = null;
+    _cachedFixedFields = null;
+    _cachedLeads = null;
+  }
+
+  static List<LeadSource> extractSourcesFromLeads(List<Lead> leads) {
+    final byId = <String, LeadSource>{};
+    for (final lead in leads) {
+      final source = lead.source;
+      if (source == null) continue;
+      final id = source.id.trim();
+      final name = source.name.trim();
+      if (id.isNotEmpty && name.isNotEmpty && !byId.containsKey(id)) {
+        byId[id] = source;
+      }
+    }
+    return byId.values.toList()
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+  }
 
   final Set<String> _inFlightAudios = {};
   final Set<String> _inFlightCallLogs = {};
@@ -67,6 +114,7 @@ class LeadsBloc extends Bloc<LeadsEvent, LeadsState> {
   bool _isFetchingPriorities = false;
   bool _isFetchingOwners = false;
   bool _isFetchingCustomFields = false;
+  LeadOwnershipFilter? _lastOwnershipFilter;
 
   LeadsBloc({
     required this.getLeadsUseCase,
@@ -108,6 +156,40 @@ class LeadsBloc extends Bloc<LeadsEvent, LeadsState> {
     on<UpdateLeadActiveStatus>(_onUpdateLeadActiveStatus);
   }
 
+  ({String userId, String userEmail, String userName}) _resolveCurrentUser(List<dynamic> owners) {
+    if (!sl.isRegistered<SharedPreferences>()) {
+      return (userId: '', userEmail: '', userName: '');
+    }
+    final prefs = sl<SharedPreferences>();
+    var userId = prefs.getString('userId')?.trim() ?? '';
+    final userEmail = prefs.getString('userEmail')?.trim().toLowerCase() ?? '';
+    final userName = prefs.getString('userName')?.trim().toLowerCase() ?? '';
+
+    if (userId.isEmpty && userEmail.isNotEmpty) {
+      for (final owner in owners) {
+        if (owner is StaffUser && owner.email?.trim().toLowerCase() == userEmail) {
+          userId = owner.userId.trim();
+          break;
+        }
+      }
+    }
+    return (userId: userId, userEmail: userEmail, userName: userName);
+  }
+
+  bool _isAssignedToUser(
+    Lead lead,
+    ({String userId, String userEmail, String userName}) me,
+  ) {
+    final ownerId = lead.ownerUserId?.trim().toLowerCase() ?? '';
+    if (ownerId.isNotEmpty) {
+      return me.userId.isNotEmpty && ownerId == me.userId.toLowerCase();
+    }
+    final ownerName = lead.ownerUserName?.trim().toLowerCase() ?? '';
+    if (ownerName.isEmpty) return false;
+    return (me.userEmail.isNotEmpty && ownerName == me.userEmail) ||
+        (me.userName.isNotEmpty && ownerName == me.userName);
+  }
+
   Future<void> _onFetchLeads(FetchLeads event, Emitter<LeadsState> emit) async {
     final currentState = state;
     List<Lead> existingLeads = [];
@@ -122,6 +204,12 @@ class LeadsBloc extends Bloc<LeadsEvent, LeadsState> {
 
     LeadFilterParams? effectiveFilter = event.filterParams;
     String? effectiveSearchQuery;
+    final effectiveOwnership = event.ownershipFilter ??
+        (currentState is LeadsLoaded ? currentState.ownershipFilter : null) ??
+        _lastOwnershipFilter;
+    if (event.ownershipFilter != null) {
+      _lastOwnershipFilter = event.ownershipFilter;
+    }
 
     if (currentState is LeadsLoaded) {
       currentStatuses = currentState.statuses;
@@ -143,54 +231,104 @@ class LeadsBloc extends Bloc<LeadsEvent, LeadsState> {
       emit(LeadsLoading());
     }
 
-    final result = await getLeadsUseCase(
-      event.page,
-      event.size,
-      statusId: event.statusId,
-      isActive: event.isActive,
-      filterParams: effectiveFilter,
-      searchQuery: effectiveSearchQuery,
-    );
+    final me = _resolveCurrentUser(currentOwners ?? _cachedOwners ?? const []);
+    final apiFilter = (effectiveOwnership == LeadOwnershipFilter.assignedToMe &&
+            me.userId.isNotEmpty &&
+            (effectiveFilter?.assignedToIds.isEmpty ?? true))
+        ? (effectiveFilter ?? const LeadFilterParams()).copyWith(assignedToIds: [me.userId])
+        : effectiveFilter;
 
-    result.fold(
-      (failure) {
-        if (event.isLoadMore && currentState is LeadsLoaded) {
-          emit(currentState.copyWith(isLoadingMore: false));
-        } else {
-          emit(LeadsError(failure.message));
+    var fetchedPage = event.page;
+    var hasMore = false;
+    final newLeads = <Lead>[];
+    String? firstFailureMessage;
+
+    for (var hop = 0; hop < 4; hop++) {
+      final result = await getLeadsUseCase(
+        fetchedPage,
+        event.size,
+        statusId: event.statusId,
+        isActive: event.isActive,
+        filterParams: apiFilter,
+        searchQuery: effectiveSearchQuery,
+      );
+
+      if (result.isLeft()) {
+        if (hop == 0) {
+          result.fold((failure) => firstFailureMessage = failure.message, (_) {});
         }
-      },
-      (newLeads) {
-        final allLeads = event.isLoadMore ? [...existingLeads, ...newLeads] : newLeads;
-        final hasMore = newLeads.length >= event.size;
-        AutoCallRecordingUploader.registerKnownLeads(allLeads);
+        hasMore = false;
+        break;
+      }
 
-        List<dynamic> finalStatuses = (state is LeadsLoaded ? (state as LeadsLoaded).statuses : null) ?? currentStatuses ?? _cachedStatuses ?? [];
-        List<LeadSource> finalSources = (state is LeadsLoaded ? (state as LeadsLoaded).sources : null) ?? currentSources ?? _cachedSources ?? [];
-        List<String> finalPriorities = (state is LeadsLoaded ? (state as LeadsLoaded).priorities : null) ?? currentPriorities ?? _cachedPriorities ?? [];
-        List<dynamic> finalOwners = (state is LeadsLoaded ? (state as LeadsLoaded).owners : null) ?? currentOwners ?? _cachedOwners ?? [];
-        List<CustomField> finalCustomFields = (state is LeadsLoaded ? (state as LeadsLoaded).customFields : null) ?? (currentState is LeadsLoaded ? currentState.customFields : null) ?? _cachedCustomFields ?? [];
-        List<FixedField> finalFixedFields = (state is LeadsLoaded ? (state as LeadsLoaded).fixedFields : null) ?? (currentState is LeadsLoaded ? currentState.fixedFields : null) ?? _cachedFixedFields ?? [];
+      final pageLeads = result.getOrElse(() => const []);
+      hasMore = pageLeads.length >= event.size;
+      final filteredPage = effectiveOwnership == null
+          ? pageLeads
+          : pageLeads.where((lead) {
+              final mine = _isAssignedToUser(lead, me);
+              return effectiveOwnership == LeadOwnershipFilter.assignedToMe ? mine : !mine;
+            }).toList();
+      newLeads.addAll(filteredPage);
 
-        emit(LeadsLoaded(
-          allLeads, 
-          statuses: finalStatuses.cast(),
-          sources: finalSources,
-          priorities: finalPriorities,
-          owners: finalOwners.cast(),
-          customFields: finalCustomFields,
-          fixedFields: finalFixedFields,
-          selectedStatusId: event.statusId,
-          selectedIsActive: event.isActive,
-          isLeadsLoaded: true,
-          currentPage: event.page,
-          hasMoreLeads: hasMore,
-          isLoadingMore: false,
-          searchQuery: effectiveSearchQuery,
-          filterParams: effectiveFilter,
-        ));
-      },
-    );
+      if (effectiveOwnership == null || newLeads.isNotEmpty || !hasMore) {
+        break;
+      }
+      fetchedPage++;
+    }
+
+    if (firstFailureMessage != null) {
+      if (event.isLoadMore && currentState is LeadsLoaded) {
+        emit(currentState.copyWith(isLoadingMore: false));
+      } else {
+        emit(LeadsError(firstFailureMessage!));
+      }
+      return;
+    }
+
+    final List<Lead> allLeads;
+    if (event.isLoadMore) {
+      final seenIds = existingLeads.map((l) => l.id).toSet();
+      allLeads = [...existingLeads, ...newLeads.where((l) => seenIds.add(l.id))];
+    } else {
+      allLeads = newLeads;
+    }
+    _cachedLeads = allLeads;
+    AutoCallRecordingUploader.registerKnownLeads(allLeads);
+
+    final derivedSources = extractSourcesFromLeads(allLeads);
+    if (derivedSources.isNotEmpty) {
+      _cachedDerivedSources = derivedSources;
+    }
+
+    List<dynamic> finalStatuses = (state is LeadsLoaded ? (state as LeadsLoaded).statuses : null) ?? currentStatuses ?? _cachedStatuses ?? [];
+    List<LeadSource> finalSources = (state is LeadsLoaded ? (state as LeadsLoaded).sources : null) ?? currentSources ?? cachedSources ?? [];
+    if (finalSources.isEmpty && derivedSources.isNotEmpty) {
+      finalSources = derivedSources;
+    }
+    List<String> finalPriorities = (state is LeadsLoaded ? (state as LeadsLoaded).priorities : null) ?? currentPriorities ?? _cachedPriorities ?? [];
+    List<dynamic> finalOwners = (state is LeadsLoaded ? (state as LeadsLoaded).owners : null) ?? currentOwners ?? _cachedOwners ?? [];
+    List<CustomField> finalCustomFields = (state is LeadsLoaded ? (state as LeadsLoaded).customFields : null) ?? (currentState is LeadsLoaded ? currentState.customFields : null) ?? _cachedCustomFields ?? [];
+    List<FixedField> finalFixedFields = (state is LeadsLoaded ? (state as LeadsLoaded).fixedFields : null) ?? (currentState is LeadsLoaded ? currentState.fixedFields : null) ?? _cachedFixedFields ?? [];
+
+    emit(LeadsLoaded(
+      allLeads,
+      statuses: finalStatuses.cast(),
+      sources: finalSources,
+      priorities: finalPriorities,
+      owners: finalOwners.cast(),
+      customFields: finalCustomFields,
+      fixedFields: finalFixedFields,
+      selectedStatusId: event.statusId,
+      selectedIsActive: event.isActive,
+      isLeadsLoaded: true,
+      currentPage: fetchedPage,
+      hasMoreLeads: hasMore,
+      isLoadingMore: false,
+      searchQuery: effectiveSearchQuery,
+      filterParams: effectiveFilter,
+      ownershipFilter: effectiveOwnership,
+    ));
   }
 
   Future<void> _onSearchLeads(SearchLeads event, Emitter<LeadsState> emit) async {
@@ -335,50 +473,62 @@ class LeadsBloc extends Bloc<LeadsEvent, LeadsState> {
     }
   }
 
+  void _emitSources(Emitter<LeadsState> emit, List<LeadSource> sources) {
+    if (state is LeadsLoaded) {
+      emit((state as LeadsLoaded).copyWith(sources: sources));
+    } else if (state is! LeadDetailsLoaded) {
+      emit(LeadsLoaded(
+        const [],
+        statuses: (_cachedStatuses ?? const []).cast(),
+        sources: sources,
+        priorities: _cachedPriorities ?? const [],
+        owners: (_cachedOwners ?? const []).cast(),
+        customFields: _cachedCustomFields ?? const [],
+        fixedFields: _cachedFixedFields ?? const [],
+      ));
+    }
+  }
+
   Future<void> _onFetchLeadSources(FetchLeadSources event, Emitter<LeadsState> emit) async {
-    if (_cachedSources != null && _cachedSources!.isNotEmpty) {
-      if (state is LeadsLoaded) {
-        emit((state as LeadsLoaded).copyWith(sources: _cachedSources!));
-      } else if (state is LeadDetailsLoaded) {
-        return;
-      } else {
-        emit(LeadsLoaded(
-          const [],
-          statuses: (_cachedStatuses ?? const []).cast(),
-          sources: _cachedSources!,
-          priorities: _cachedPriorities ?? const [],
-          owners: (_cachedOwners ?? const []).cast(),
-          customFields: _cachedCustomFields ?? const [],
-          fixedFields: _cachedFixedFields ?? const [],
-        ));
-      }
+    final hasCached = _cachedSources != null && _cachedSources!.isNotEmpty;
+    if (!event.forceRefresh && hasCached) {
+      _emitSources(emit, _cachedSources!);
       return;
     }
     if (_isFetchingSources) return;
     _isFetchingSources = true;
     try {
+      List<LeadSource> loaded = const [];
       final result = await getLeadSourcesUseCase();
-      result.fold(
-        (failure) {},
-        (sources) {
+      result.fold((_) {}, (sources) {
+        if (sources.isNotEmpty) {
           _cachedSources = sources;
-          if (state is LeadsLoaded) {
-            emit((state as LeadsLoaded).copyWith(sources: sources));
-          } else if (state is LeadDetailsLoaded) {
-            return;
-          } else {
-            emit(LeadsLoaded(
-              const [],
-              statuses: (_cachedStatuses ?? const []).cast(),
-              sources: sources,
-              priorities: _cachedPriorities ?? const [],
-              owners: (_cachedOwners ?? const []).cast(),
-              customFields: _cachedCustomFields ?? const [],
-              fixedFields: _cachedFixedFields ?? const [],
-            ));
-          }
-        },
-      );
+          _cachedDerivedSources = null;
+          loaded = sources;
+        }
+      });
+
+      if (loaded.isEmpty && !hasCached) {
+        var leads = state is LeadsLoaded
+            ? (state as LeadsLoaded).leads
+            : (_cachedLeads ?? const <Lead>[]);
+        if (leads.isEmpty) {
+          try {
+            final leadsResult = await getLeadsUseCase(0, 50);
+            leadsResult.fold((_) {}, (fetched) => leads = fetched);
+          } catch (_) {}
+        }
+        final derived = extractSourcesFromLeads(leads);
+        if (derived.isNotEmpty) {
+          _cachedDerivedSources = derived;
+          loaded = derived;
+        }
+      }
+
+      if (loaded.isNotEmpty) {
+        DropdownCacheHelper.saveCachedSources(loaded);
+        _emitSources(emit, loaded);
+      }
     } finally {
       _isFetchingSources = false;
     }
@@ -434,7 +584,7 @@ class LeadsBloc extends Bloc<LeadsEvent, LeadsState> {
   }
 
   Future<void> _onFetchStaffUsers(FetchStaffUsers event, Emitter<LeadsState> emit) async {
-    if ((event.search == null || event.search!.isEmpty) && _cachedOwners != null && _cachedOwners!.isNotEmpty) {
+    if (!event.forceRefresh && (event.search == null || event.search!.isEmpty) && _cachedOwners != null && _cachedOwners!.isNotEmpty) {
       if (state is LeadsLoaded) {
         emit((state as LeadsLoaded).copyWith(owners: _cachedOwners!.cast()));
       } else if (state is LeadDetailsLoaded) {
@@ -462,6 +612,7 @@ class LeadsBloc extends Bloc<LeadsEvent, LeadsState> {
         (owners) {
           if (trackInFlight) {
             _cachedOwners = owners;
+            DropdownCacheHelper.saveCachedOwners(owners);
           }
           if (state is LeadsLoaded) {
             emit((state as LeadsLoaded).copyWith(owners: owners));

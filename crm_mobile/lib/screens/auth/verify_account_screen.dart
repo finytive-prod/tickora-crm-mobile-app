@@ -186,7 +186,7 @@ class _VerifyAccountScreenState extends State<VerifyAccountScreen> {
                 child: ElevatedButton(
                   onPressed: _onVerify,
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: primaryColor,
+                    backgroundColor: AppColors.buttonPrimary,
                     foregroundColor: AppColors.white,
                     padding: const EdgeInsets.symmetric(vertical: 16),
                     shape: RoundedRectangleBorder(

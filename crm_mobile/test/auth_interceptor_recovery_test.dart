@@ -9,7 +9,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:crm_mobile/core/network/error_handler.dart';
 import 'package:crm_mobile/core/network/interceptors/auth_interceptor.dart';
+import 'package:crm_mobile/core/network/interceptors/logger_interceptor.dart';
+import 'package:crm_mobile/core/network/network_log_manager.dart';
 import 'package:crm_mobile/core/services/oauth_service.dart';
+import 'package:logger/logger.dart';
 import 'package:crm_mobile/core/services/secure_token_storage.dart';
 import 'package:crm_mobile/injection/injection.dart';
 
@@ -257,5 +260,37 @@ void main() {
     expect(oauth.refreshes, 0);
     expect(expired, 0);
     expect(await storage.getAccessToken(), oldToken);
+  });
+
+  test('401 retry failure and session renewal failure update NetworkLogManager instead of leaving log Pending', () async {
+    NetworkLogManager.instance.clearLogs();
+    dio.interceptors.add(LoggerInterceptor(Logger()));
+
+    // 1. Refresh fails -> 503 renewal error (UI treats as network issue)
+    oauth.refreshedToken = null;
+    dio.httpClientAdapter = ResponseAdapter((_) async => response(401));
+    await expectLater(dio.get('/leads/renew-fail'), throwsA(isA<DioException>()));
+    expect(NetworkLogManager.instance.logs.first.isPending, isFalse);
+    expect(NetworkLogManager.instance.logs.first.isError, isTrue);
+
+    // 2. Refresh succeeds -> retry fails with connectionError
+    oauth.refreshedToken = rotatedToken;
+    retry = (options) async {
+      throw DioException(
+        requestOptions: options,
+        type: DioExceptionType.connectionError,
+        message: 'Connection failed',
+      );
+    };
+    await expectLater(dio.get('/leads/retry-net-err'), throwsA(isA<DioException>()));
+    expect(NetworkLogManager.instance.logs.first.isPending, isFalse);
+    expect(NetworkLogManager.instance.logs.first.isError, isTrue);
+
+    // 3. Refresh succeeds -> retry returns 200
+    retry = (_) async => response(200);
+    final ok = await dio.get('/leads/retry-ok');
+    expect(ok.statusCode, 200);
+    expect(NetworkLogManager.instance.logs.first.isPending, isFalse);
+    expect(NetworkLogManager.instance.logs.first.statusCode, 200);
   });
 }

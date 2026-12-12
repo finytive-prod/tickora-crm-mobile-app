@@ -187,7 +187,7 @@ class _CustomizeDashboardModalState extends State<CustomizeDashboardModal> {
                   child: ElevatedButton(
                     onPressed: () => Navigator.pop(context, _selectedKeys.toList()),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primary,
+                      backgroundColor: AppColors.buttonPrimary,
                       padding: const EdgeInsets.symmetric(vertical: 14),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                     ),

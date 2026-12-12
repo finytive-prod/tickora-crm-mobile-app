@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:crm_mobile/core/network/error_handler.dart';
 import 'package:crm_mobile/core/theme/app_colors.dart';
 import 'package:crm_mobile/widgets/lead_card.dart';
 import 'package:crm_mobile/widgets/empty_state_widget.dart';
@@ -17,9 +18,14 @@ import 'package:crm_mobile/widgets/spinning_logo.dart';
 import 'package:crm_mobile/models/lead.dart';
 import 'package:crm_mobile/models/staff_user.dart';
 import 'package:crm_mobile/models/lead_filter_params.dart';
+import 'package:crm_mobile/models/dialpad_lead_search_result.dart';
+import 'package:crm_mobile/repositories/leads_repository.dart';
 import 'package:crm_mobile/core/utils/text_selection_utils.dart';
 import 'package:crm_mobile/core/utils/phone_number_utils.dart';
 import 'package:crm_mobile/core/services/auto_call_recording_uploader.dart';
+import 'package:crm_mobile/core/services/notification_service.dart';
+import 'package:crm_mobile/screens/notifications/notifications_screen.dart';
+import 'package:crm_mobile/widgets/animated_bell_icon.dart';
 
 class LeadsScreen extends StatelessWidget {
   const LeadsScreen({super.key});
@@ -32,7 +38,14 @@ class LeadsScreen extends StatelessWidget {
         ..add(FetchLeadSources())
         ..add(FetchLeadPriorities())
         ..add(const FetchStaffUsers())
-        ..add(const FetchLeads(page: 0, size: 15, isActive: true)),
+        ..add(
+          const FetchLeads(
+            page: 0,
+            size: 15,
+            isActive: true,
+            ownershipFilter: LeadOwnershipFilter.assignedToMe,
+          ),
+        ),
       child: const LeadsScreenView(),
     );
   }
@@ -50,6 +63,10 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
   final TextEditingController _searchController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   Timer? _searchDebounce;
+  LeadOwnershipFilter _ownershipFilter = LeadOwnershipFilter.assignedToMe;
+  DialpadLeadSearchResult? _phoneMatchedLead;
+  OverlayEntry? _topNoticeEntry;
+  Timer? _topNoticeTimer;
 
   @override
   void initState() {
@@ -88,13 +105,14 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
       bloc.add(
         FetchLeads(
           page: 0,
-          size: 15,
+          size: _pageSizeFor(state.filterParams),
           statusId: state.selectedStatusId,
           isActive: state.selectedIsActive ?? true,
           filterParams: state.filterParams,
           searchQuery: _searchController.text.isNotEmpty
               ? sanitizeLeadSearchQuery(_searchController.text)
               : null,
+          ownershipFilter: _ownershipFilter,
         ),
       );
     }
@@ -104,9 +122,107 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _searchDebounce?.cancel();
+    _dismissTopNotice();
     _scrollController.dispose();
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _dismissTopNotice() {
+    _topNoticeTimer?.cancel();
+    _topNoticeTimer = null;
+    _topNoticeEntry?.remove();
+    _topNoticeEntry = null;
+  }
+
+  void _showTopNotice(String message) {
+    _dismissTopNotice();
+    final overlay = Overlay.of(context, rootOverlay: true);
+    final topPadding = MediaQuery.of(context).padding.top + 8;
+    _topNoticeEntry = OverlayEntry(
+      builder: (_) => Positioned(
+        top: topPadding,
+        left: 16,
+        right: 16,
+        child: Material(
+          color: Colors.transparent,
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(begin: -24, end: 0),
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            builder: (context, dy, child) =>
+                Transform.translate(offset: Offset(0, dy), child: child),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: Colors.orange.shade700,
+                borderRadius: BorderRadius.circular(12),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Colors.black26,
+                    blurRadius: 8,
+                    offset: Offset(0, 3),
+                  ),
+                ],
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.info_outline, color: Colors.white, size: 20),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      message,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _dismissTopNotice,
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: const Text(
+                      'Skip',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    overlay.insert(_topNoticeEntry!);
+    _topNoticeTimer = Timer(const Duration(seconds: 4), _dismissTopNotice);
+  }
+
+  int _pageSizeFor(LeadFilterParams? filter) =>
+      (filter != null && filter.hasActiveFilters) ? 10 : 15;
+
+  void _ensureFilterMetadataLoaded(LeadsBloc bloc) {
+    if (LeadsBloc.cachedStatuses == null || LeadsBloc.cachedStatuses!.isEmpty) {
+      bloc.add(FetchLeadStatuses());
+    }
+    if (LeadsBloc.cachedSources == null || LeadsBloc.cachedSources!.isEmpty) {
+      bloc.add(FetchLeadSources());
+    }
+    if (LeadsBloc.cachedPriorities == null ||
+        LeadsBloc.cachedPriorities!.isEmpty) {
+      bloc.add(FetchLeadPriorities());
+    }
+    if (LeadsBloc.cachedOwners == null || LeadsBloc.cachedOwners!.isEmpty) {
+      bloc.add(const FetchStaffUsers());
+    }
   }
 
   void _onScroll() {
@@ -124,12 +240,13 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
         bloc.add(
           FetchLeads(
             page: state.currentPage + 1,
-            size: 15,
+            size: _pageSizeFor(filterParams),
             statusId: state.selectedStatusId,
             isActive: state.selectedIsActive,
             isLoadMore: true,
             filterParams: filterParams,
             searchQuery: searchQuery,
+            ownershipFilter: _ownershipFilter,
           ),
         );
       }
@@ -142,8 +259,16 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
     bool? selectedIsActive,
     LeadFilterParams? filterParams,
   ) {
+    final trimmedInput = input.trim();
     final sanitized = sanitizeLeadSearchQuery(input);
-    if (sanitized != input) {
+    final rawDigits = trimmedInput.replaceAll(RegExp(r'[^\d]'), '');
+    final shouldNormalizePhone =
+        trimmedInput.isNotEmpty &&
+        sanitized.length >= 10 &&
+        sanitized != trimmedInput &&
+        RegExp(r'^[\+\d\s\-\(\)]+$').hasMatch(trimmedInput) &&
+        (trimmedInput.startsWith('+') || rawDigits.length > 10);
+    if (shouldNormalizePhone) {
       _searchController.value = TextEditingValue(
         text: sanitized,
         selection: TextSelection.collapsed(offset: sanitized.length),
@@ -151,24 +276,172 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
     }
 
     final query = sanitized.trim();
+    final digits = query.replaceAll(RegExp(r'[^\d]'), '');
+    final isPhoneQuery =
+        RegExp(r'^[\+\d\s\-\(\)]+$').hasMatch(query) && digits.length >= 3;
+    if (!isPhoneQuery && _phoneMatchedLead != null) {
+      setState(() => _phoneMatchedLead = null);
+    }
+
     _searchDebounce?.cancel();
     _searchDebounce = Timer(const Duration(milliseconds: 450), () {
       if (!mounted) return;
       context.read<LeadsBloc>().add(
         FetchLeads(
           page: 0,
-          size: 15,
+          size: _pageSizeFor(filterParams),
           statusId: selectedStatusId,
           isActive: selectedIsActive ?? true,
           filterParams: filterParams,
           searchQuery: query.isNotEmpty ? query : null,
+          ownershipFilter: _ownershipFilter,
         ),
       );
+      if (isPhoneQuery) {
+        _lookupPhoneLead(digits, query);
+      }
     });
   }
 
+  Future<void> _lookupPhoneLead(String digits, String expectedQuery) async {
+    if (!sl.isRegistered<LeadsRepository>()) return;
+    try {
+      final res = await sl<LeadsRepository>().searchLeadByNumber(digits);
+      if (!mounted ||
+          sanitizeLeadSearchQuery(_searchController.text).trim() !=
+              expectedQuery) {
+        return;
+      }
+      res.fold(
+        (_) {
+          if (_phoneMatchedLead != null)
+            setState(() => _phoneMatchedLead = null);
+        },
+        (match) {
+          setState(
+            () => _phoneMatchedLead = match.alreadyMapped ? match : null,
+          );
+        },
+      );
+    } catch (_) {
+      if (mounted && _phoneMatchedLead != null) {
+        setState(() => _phoneMatchedLead = null);
+      }
+    }
+  }
+
+  DialpadLeadSearchResult? _extraPhoneMatchFor(List<Lead> leads) {
+    final match = _phoneMatchedLead;
+    if (match == null || !match.alreadyMapped) return null;
+    final matchedId = match.leadId?.trim() ?? '';
+    final matchedPhone = sanitizeLeadSearchQuery(match.phone ?? '');
+    final alreadyInList = leads.any(
+      (l) =>
+          (matchedId.isNotEmpty && l.id == matchedId) ||
+          (matchedPhone.isNotEmpty &&
+              sanitizeLeadSearchQuery(l.phone) == matchedPhone),
+    );
+    return alreadyInList ? null : match;
+  }
+
+  Widget _buildPhoneMatchCard(
+    BuildContext context,
+    DialpadLeadSearchResult match,
+    bool? selectedIsActive,
+  ) {
+    final displayName = (match.name != null && match.name!.trim().isNotEmpty)
+        ? match.name!.trim()
+        : 'Unnamed Lead';
+    final initials = (match.initial != null && match.initial!.trim().isNotEmpty)
+        ? match.initial!.trim().toUpperCase()
+        : (displayName.isNotEmpty ? displayName[0].toUpperCase() : 'L');
+    final rawAssignee =
+        (match.assignedToName != null &&
+            match.assignedToName!.trim().isNotEmpty)
+        ? match.assignedToName!.trim()
+        : (match.assignedToInfo?.trim() ?? 'Unassigned');
+    final assigneeName = rawAssignee.contains(' - ')
+        ? rawAssignee.split(' - ').first.trim()
+        : rawAssignee;
+    Color statusColor = Colors.grey;
+    if (match.statusColor != null && match.statusColor!.isNotEmpty) {
+      try {
+        statusColor = _hexToColor(match.statusColor!);
+      } catch (_) {}
+    }
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        final id = match.leadId?.trim() ?? '';
+        if (match.canView && id.isNotEmpty) {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => LeadDetailsScreen(
+                leadId: id,
+                isActive: selectedIsActive ?? true,
+              ),
+            ),
+          );
+        } else {
+          _showTopNotice(
+            'Lead is assigned to $assigneeName. View access restricted.',
+          );
+        }
+      },
+      child: LeadCard(
+        leadId: match.leadId,
+        leadNumber: match.leadNumber,
+        initials: initials,
+        name: displayName,
+        company: '',
+        source: match.sourceName,
+        status:
+            (match.statusName != null && match.statusName!.trim().isNotEmpty)
+            ? match.statusName!.trim()
+            : 'Lead',
+        statusBgColor: statusColor.withValues(alpha: 0.15),
+        statusTextColor: statusColor,
+        priority: '',
+        priorityColor: Colors.grey,
+        assignee: assigneeName,
+        phone: (match.phone != null && match.phone!.trim().isNotEmpty)
+            ? match.phone!.trim()
+            : _searchController.text.trim(),
+        createdAt: match.createdAt != null
+            ? DateTime.tryParse(match.createdAt!)
+            : null,
+      ),
+    );
+  }
+
+  void _onOwnershipTabChanged(
+    LeadOwnershipFilter tab, {
+    String? selectedStatusId,
+    bool? selectedIsActive,
+    LeadFilterParams? filterParams,
+  }) {
+    if (_ownershipFilter == tab) return;
+    setState(() => _ownershipFilter = tab);
+    if (_scrollController.hasClients) _scrollController.jumpTo(0);
+    context.read<LeadsBloc>().add(
+      FetchLeads(
+        page: 0,
+        size: _pageSizeFor(filterParams),
+        statusId: selectedStatusId,
+        isActive: selectedIsActive ?? true,
+        filterParams: filterParams,
+        searchQuery: _searchController.text.isNotEmpty
+            ? sanitizeLeadSearchQuery(_searchController.text)
+            : null,
+        ownershipFilter: tab,
+      ),
+    );
+  }
+
   String _resolveAssigneeName(Lead lead, List<dynamic> owners) {
-    var candidate = (lead.ownerUserName != null && lead.ownerUserName!.trim().isNotEmpty)
+    var candidate =
+        (lead.ownerUserName != null && lead.ownerUserName!.trim().isNotEmpty)
         ? lead.ownerUserName!.trim()
         : (lead.ownerUserId != null ? lead.ownerUserId!.trim() : '');
 
@@ -187,7 +460,8 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
     for (final staff in owners) {
       if (staff is StaffUser) {
         if (staff.userId.toLowerCase() == candidate.toLowerCase() ||
-            (staff.email != null && staff.email!.toLowerCase() == candidate.toLowerCase()) ||
+            (staff.email != null &&
+                staff.email!.toLowerCase() == candidate.toLowerCase()) ||
             staff.name.toLowerCase() == candidate.toLowerCase()) {
           return staff.name;
         }
@@ -200,13 +474,19 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
       final parts = username.split(RegExp(r'[._\-]'));
       final formatted = parts
           .where((p) => p.trim().isNotEmpty)
-          .map((p) => p[0].toUpperCase() + (p.length > 1 ? p.substring(1).toLowerCase() : ''))
+          .map(
+            (p) =>
+                p[0].toUpperCase() +
+                (p.length > 1 ? p.substring(1).toLowerCase() : ''),
+          )
           .join(' ');
       if (formatted.isNotEmpty) return formatted;
     }
 
     // 3. If raw UUID without owner match, return 'Unassigned'
-    if (RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$').hasMatch(candidate)) {
+    if (RegExp(
+      r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+    ).hasMatch(candidate)) {
       return 'Unassigned';
     }
 
@@ -214,7 +494,8 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
   }
 
   String _resolveCreatorName(Lead lead, List<dynamic> owners) {
-    var candidate = (lead.createdByName != null && lead.createdByName!.trim().isNotEmpty)
+    var candidate =
+        (lead.createdByName != null && lead.createdByName!.trim().isNotEmpty)
         ? lead.createdByName!.trim()
         : (lead.createdBy != null ? lead.createdBy!.trim() : '');
 
@@ -222,7 +503,8 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
     if (candidate.isEmpty) {
       if (lead.ownerUserName != null && lead.ownerUserName!.trim().isNotEmpty) {
         candidate = lead.ownerUserName!.trim();
-      } else if (lead.ownerUserId != null && lead.ownerUserId!.trim().isNotEmpty) {
+      } else if (lead.ownerUserId != null &&
+          lead.ownerUserId!.trim().isNotEmpty) {
         candidate = lead.ownerUserId!.trim();
       }
     }
@@ -233,7 +515,8 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
     for (final staff in owners) {
       if (staff is StaffUser) {
         if (staff.userId.toLowerCase() == candidate.toLowerCase() ||
-            (staff.email != null && staff.email!.toLowerCase() == candidate.toLowerCase()) ||
+            (staff.email != null &&
+                staff.email!.toLowerCase() == candidate.toLowerCase()) ||
             staff.name.toLowerCase() == candidate.toLowerCase()) {
           return staff.name;
         }
@@ -246,13 +529,19 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
       final parts = username.split(RegExp(r'[._\-]'));
       final formatted = parts
           .where((p) => p.trim().isNotEmpty)
-          .map((p) => p[0].toUpperCase() + (p.length > 1 ? p.substring(1).toLowerCase() : ''))
+          .map(
+            (p) =>
+                p[0].toUpperCase() +
+                (p.length > 1 ? p.substring(1).toLowerCase() : ''),
+          )
           .join(' ');
       if (formatted.isNotEmpty) return formatted;
     }
 
     // 3. If raw UUID without match, return empty string
-    if (RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$').hasMatch(candidate)) {
+    if (RegExp(
+      r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+    ).hasMatch(candidate)) {
       return '';
     }
 
@@ -266,10 +555,13 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
     LeadFilterParams? filterParams,
   }) {
     final rawStatus = lead.status;
-    final isRawStatusInvalid = rawStatus == null ||
+    final isRawStatusInvalid =
+        rawStatus == null ||
         rawStatus.statusName.trim().isEmpty ||
         rawStatus.statusName.trim().toLowerCase() == 'unknown' ||
-        RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$').hasMatch(rawStatus.statusName.trim());
+        RegExp(
+          r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+        ).hasMatch(rawStatus.statusName.trim());
 
     if (!isRawStatusInvalid && rawStatus.color != '#6B7280') {
       return rawStatus;
@@ -281,7 +573,8 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
     for (final s in statuses) {
       if (s is LeadStatus) {
         if ((candidateId.isNotEmpty && s.id == candidateId) ||
-            (candidateName.isNotEmpty && s.statusName.trim().toLowerCase() == candidateName) ||
+            (candidateName.isNotEmpty &&
+                s.statusName.trim().toLowerCase() == candidateName) ||
             (candidateName.isNotEmpty && s.id == candidateName)) {
           return s;
         }
@@ -350,15 +643,39 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
                   ),
                   child: Row(
                     children: [
-                      Text(
-                        selectedIsActive == false ? 'Inactive Leads' : 'Leads',
-                        style: const TextStyle(
-                          fontSize: 28,
-                          fontWeight: FontWeight.bold,
-                          color: AppColors.textPrimary,
+                      Expanded(
+                        child: Text(
+                          selectedIsActive == false
+                              ? 'Inactive Leads'
+                              : 'Leads',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 28,
+                            fontWeight: FontWeight.bold,
+                            color: AppColors.textPrimary,
+                          ),
                         ),
                       ),
-                      const Spacer(),
+                      ValueListenableBuilder<List<AppNotification>>(
+                        valueListenable: NotificationService.instance,
+                        builder: (context, notifications, _) {
+                          final unreadCount = notifications
+                              .where((n) => !n.isRead)
+                              .length;
+                          return AnimatedBellIcon(
+                            unreadCount: unreadCount,
+                            onTap: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (context) =>
+                                      const NotificationsScreen(),
+                                ),
+                              );
+                            },
+                          );
+                        },
+                      ),
                       IconButton(
                         icon: const Icon(
                           Icons.refresh,
@@ -366,10 +683,12 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
                         ),
                         tooltip: 'Refresh Leads',
                         onPressed: () {
-                          context.read<LeadsBloc>().add(
+                          final bloc = context.read<LeadsBloc>();
+                          _ensureFilterMetadataLoaded(bloc);
+                          bloc.add(
                             FetchLeads(
                               page: 0,
-                              size: 15,
+                              size: _pageSizeFor(activeFilter),
                               statusId: selectedStatusId,
                               isActive: selectedIsActive ?? true,
                               filterParams: activeFilter,
@@ -378,6 +697,7 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
                                       _searchController.text,
                                     )
                                   : null,
+                              ownershipFilter: _ownershipFilter,
                             ),
                           );
                         },
@@ -415,21 +735,77 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
                         ),
                         tooltip: 'Filter Leads',
                         onPressed: () async {
+                          final bloc = context.read<LeadsBloc>();
+                          _ensureFilterMetadataLoaded(bloc);
                           final currentFilter =
                               activeFilter ?? const LeadFilterParams();
-                          final currentStatuses = state is LeadsLoaded
+                          var currentStatuses =
+                              (state is LeadsLoaded &&
+                                  state.statuses.isNotEmpty)
                               ? state.statuses
-                              : <LeadStatus>[];
-                          final currentSources = state is LeadsLoaded
+                              : (LeadsBloc.cachedStatuses?.cast<LeadStatus>() ??
+                                    <LeadStatus>[]);
+                          var currentSources =
+                              (state is LeadsLoaded && state.sources.isNotEmpty)
                               ? state.sources
-                              : <LeadSource>[];
-                          final currentPriorities = state is LeadsLoaded
+                              : (LeadsBloc.cachedSources ?? <LeadSource>[]);
+                          var currentPriorities =
+                              (state is LeadsLoaded &&
+                                  state.priorities.isNotEmpty)
                               ? state.priorities
-                              : <String>[];
-                          final currentOwners = state is LeadsLoaded
+                              : (LeadsBloc.cachedPriorities ??
+                                    const <String>['HIGH', 'MEDIUM', 'LOW']);
+                          var currentOwners =
+                              (state is LeadsLoaded && state.owners.isNotEmpty)
                               ? state.owners
-                              : <StaffUser>[];
+                              : (LeadsBloc.cachedOwners?.cast<StaffUser>() ??
+                                    <StaffUser>[]);
 
+                          if (currentStatuses.isEmpty ||
+                              currentSources.isEmpty ||
+                              currentOwners.isEmpty) {
+                            await bloc.stream
+                                .firstWhere(
+                                  (s) =>
+                                      s is LeadsLoaded &&
+                                      s.statuses.isNotEmpty &&
+                                      s.sources.isNotEmpty &&
+                                      s.owners.isNotEmpty,
+                                )
+                                .timeout(
+                                  const Duration(seconds: 2),
+                                  onTimeout: () => bloc.state,
+                                );
+                            if (!context.mounted) return;
+                            final latest = bloc.state;
+                            if (currentStatuses.isEmpty) {
+                              currentStatuses =
+                                  (latest is LeadsLoaded &&
+                                      latest.statuses.isNotEmpty)
+                                  ? latest.statuses
+                                  : (LeadsBloc.cachedStatuses
+                                            ?.cast<LeadStatus>() ??
+                                        <LeadStatus>[]);
+                            }
+                            if (currentSources.isEmpty) {
+                              currentSources =
+                                  (latest is LeadsLoaded &&
+                                      latest.sources.isNotEmpty)
+                                  ? latest.sources
+                                  : (LeadsBloc.cachedSources ?? <LeadSource>[]);
+                            }
+                            if (currentOwners.isEmpty) {
+                              currentOwners =
+                                  (latest is LeadsLoaded &&
+                                      latest.owners.isNotEmpty)
+                                  ? latest.owners
+                                  : (LeadsBloc.cachedOwners
+                                            ?.cast<StaffUser>() ??
+                                        <StaffUser>[]);
+                            }
+                          }
+
+                          if (!context.mounted) return;
                           final newFilter = await LeadFilterSideSheet.show(
                             context,
                             currentFilter: currentFilter,
@@ -443,7 +819,7 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
                             context.read<LeadsBloc>().add(
                               FetchLeads(
                                 page: 0,
-                                size: 15,
+                                size: _pageSizeFor(newFilter),
                                 statusId: selectedStatusId,
                                 isActive: selectedIsActive ?? true,
                                 filterParams: newFilter,
@@ -452,6 +828,7 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
                                         _searchController.text,
                                       )
                                     : null,
+                                ownershipFilter: _ownershipFilter,
                               ),
                             );
                           }
@@ -466,7 +843,7 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
                           context.read<LeadsBloc>().add(
                             FetchLeads(
                               page: 0,
-                              size: 15,
+                              size: _pageSizeFor(activeFilter),
                               statusId: selectedStatusId,
                               isActive: showActive,
                               filterParams: activeFilter,
@@ -475,6 +852,7 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
                                       _searchController.text,
                                     )
                                   : null,
+                              ownershipFilter: _ownershipFilter,
                             ),
                           );
                         },
@@ -566,7 +944,14 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
                   ),
                 ),
 
-                const SizedBox(height: 16),
+                const SizedBox(height: 12),
+                // Ownership Filter Tabs (Assigned to Me / Managed by Me)
+                _buildOwnershipTabs(
+                  selectedStatusId: selectedStatusId,
+                  selectedIsActive: selectedIsActive,
+                  activeFilter: activeFilter,
+                ),
+                const SizedBox(height: 12),
                 // Filter Chips
                 if (statuses.isNotEmpty)
                   SingleChildScrollView(
@@ -583,6 +968,7 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
                                 page: 0,
                                 size: 15,
                                 isActive: selectedIsActive ?? true,
+                                ownershipFilter: _ownershipFilter,
                               ),
                             );
                           },
@@ -598,6 +984,7 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
                                   size: 15,
                                   statusId: status.id,
                                   isActive: selectedIsActive ?? true,
+                                  ownershipFilter: _ownershipFilter,
                                 ),
                               );
                             },
@@ -622,21 +1009,18 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
     if (state is LeadsLoading) {
       return const Center(child: SpinningLogo(size: 60));
     } else if (state is LeadsError) {
-      if (state.message.contains('503') ||
-          state.message.contains('Service Unavailable')) {
-        return ServerError503Widget(
-          onRetry: () => context.read<LeadsBloc>().add(
-            const FetchLeads(page: 0, size: 15),
-          ),
+      void retryAll() {
+        final bloc = context.read<LeadsBloc>();
+        _ensureFilterMetadataLoaded(bloc);
+        bloc.add(
+          FetchLeads(page: 0, size: 15, ownershipFilter: _ownershipFilter),
         );
-      } else if (state.message.toLowerCase().contains('internet') ||
-          state.message.toLowerCase().contains('connection') ||
-          state.message.toLowerCase().contains('timed out')) {
-        return PoorInternetWidget(
-          onRetry: () => context.read<LeadsBloc>().add(
-            const FetchLeads(page: 0, size: 15),
-          ),
-        );
+      }
+
+      if (ErrorHandler.isServerDownMessage(state.message)) {
+        return ServerError503Widget(onRetry: retryAll);
+      } else if (ErrorHandler.isNetworkMessage(state.message)) {
+        return PoorInternetWidget(onRetry: retryAll);
       }
       return Center(
         child: Text(
@@ -648,7 +1032,8 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
       if (!state.isLeadsLoaded) {
         return const Center(child: SpinningLogo(size: 60));
       }
-      if (state.leads.isEmpty) {
+      final extraMatch = _extraPhoneMatchFor(state.leads);
+      if (state.leads.isEmpty && extraMatch == null) {
         return EmptyStateWidget(
           title: 'No Leads Found',
           message: state.searchQuery != null && state.searchQuery!.isNotEmpty
@@ -659,8 +1044,11 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
       final selectedIsActive = state.selectedIsActive;
       final selectedStatusId = state.selectedStatusId;
       final activeFilter = state.filterParams;
+      final hasExtra = extraMatch != null;
+      final extraCount = hasExtra ? 1 : 0;
       final bool showLoader = state.hasMoreLeads || state.isLoadingMore;
       final totalItemCount =
+          extraCount +
           state.leads.length +
           (showLoader ? 1 : 0) +
           1; // +1 for loader, +1 for FAB
@@ -671,16 +1059,22 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
         itemCount: totalItemCount,
         separatorBuilder: (context, index) => const SizedBox(height: 8),
         itemBuilder: (context, index) {
-          if (index < state.leads.length) {
-            final lead = state.leads[index];
+          if (hasExtra && index == 0) {
+            return _buildPhoneMatchCard(context, extraMatch, selectedIsActive);
+          }
+          final leadIndex = index - extraCount;
+          if (leadIndex < state.leads.length) {
+            final lead = state.leads[leadIndex];
             final fullName = '${lead.firstName} ${lead.lastName}'.trim();
             final displayName = fullName.isNotEmpty
                 ? fullName
                 : (lead.companyName.trim().isNotEmpty
-                    ? lead.companyName.trim()
-                    : (lead.phone.isNotEmpty ? lead.phone : 'Unnamed Lead'));
+                      ? lead.companyName.trim()
+                      : (lead.phone.isNotEmpty ? lead.phone : 'Unnamed Lead'));
             final String initials =
-                (lead.firstName.isNotEmpty ? lead.firstName[0] : (displayName.isNotEmpty ? displayName[0] : 'L')) +
+                (lead.firstName.isNotEmpty
+                    ? lead.firstName[0]
+                    : (displayName.isNotEmpty ? displayName[0] : 'L')) +
                 (lead.lastName.isNotEmpty ? lead.lastName[0] : '');
             final resolvedStatus = _resolveLeadStatus(
               lead,
@@ -688,16 +1082,21 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
               selectedStatusId: selectedStatusId,
               filterParams: activeFilter,
             );
-            final statusColor = (resolvedStatus?.color != null && resolvedStatus!.color.isNotEmpty)
+            final statusColor =
+                (resolvedStatus?.color != null &&
+                    resolvedStatus!.color.isNotEmpty)
                 ? _hexToColor(resolvedStatus.color)
-                : (lead.status?.color != null ? _hexToColor(lead.status!.color) : Colors.grey);
-            final resolvedStatusName = (resolvedStatus?.statusName.trim().isNotEmpty == true &&
+                : (lead.status?.color != null
+                      ? _hexToColor(lead.status!.color)
+                      : Colors.grey);
+            final resolvedStatusName =
+                (resolvedStatus?.statusName.trim().isNotEmpty == true &&
                     resolvedStatus!.statusName.toLowerCase() != 'unknown')
                 ? resolvedStatus.statusName.trim()
                 : (lead.status?.statusName.trim().isNotEmpty == true &&
-                        lead.status!.statusName.toLowerCase() != 'unknown'
-                    ? lead.status!.statusName.trim()
-                    : 'Lead');
+                          lead.status!.statusName.toLowerCase() != 'unknown'
+                      ? lead.status!.statusName.trim()
+                      : 'Lead');
 
             Color priorityColor = Colors.grey;
             if (lead.priority == 'HIGH') priorityColor = AppColors.primary;
@@ -739,6 +1138,7 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
                       isActive: currentIsActive,
                       filterParams: currentFilter,
                       searchQuery: searchQuery,
+                      ownershipFilter: _ownershipFilter,
                     ),
                   );
                 }
@@ -770,7 +1170,7 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
             );
           }
 
-          if (showLoader && index == state.leads.length) {
+          if (showLoader && leadIndex == state.leads.length) {
             return const Padding(
               padding: EdgeInsets.symmetric(vertical: 16.0),
               child: Center(child: SpinningLogo(size: 36)),
@@ -807,6 +1207,79 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
             color: isSelected ? Colors.white : AppColors.textLabel,
             fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
             fontSize: 13,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOwnershipTabs({
+    String? selectedStatusId,
+    bool? selectedIsActive,
+    LeadFilterParams? activeFilter,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16.0),
+      child: Container(
+        padding: const EdgeInsets.all(4),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: AppColors.borderEnabled),
+        ),
+        child: Row(
+          children: [
+            _buildOwnershipTabItem(
+              label: 'Assigned to Me',
+              tab: LeadOwnershipFilter.assignedToMe,
+              selectedStatusId: selectedStatusId,
+              selectedIsActive: selectedIsActive,
+              activeFilter: activeFilter,
+            ),
+            _buildOwnershipTabItem(
+              label: 'Managed by Me',
+              tab: LeadOwnershipFilter.managedByMe,
+              selectedStatusId: selectedStatusId,
+              selectedIsActive: selectedIsActive,
+              activeFilter: activeFilter,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOwnershipTabItem({
+    required String label,
+    required LeadOwnershipFilter tab,
+    String? selectedStatusId,
+    bool? selectedIsActive,
+    LeadFilterParams? activeFilter,
+  }) {
+    final isSelected = _ownershipFilter == tab;
+    return Expanded(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _onOwnershipTabChanged(
+          tab,
+          selectedStatusId: selectedStatusId,
+          selectedIsActive: selectedIsActive,
+          filterParams: activeFilter,
+        ),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 9),
+          decoration: BoxDecoration(
+            color: isSelected ? AppColors.primary : Colors.transparent,
+            borderRadius: BorderRadius.circular(7),
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+              color: isSelected ? Colors.white : AppColors.textSecondary,
+            ),
           ),
         ),
       ),

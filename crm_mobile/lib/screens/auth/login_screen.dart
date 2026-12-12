@@ -234,7 +234,7 @@ class _LoginScreenViewState extends State<LoginScreenView> {
                             context.read<LoginBloc>().add(const LoginOAuthInitiated());
                           },
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.primary,
+                            backgroundColor: AppColors.buttonPrimary,
                             foregroundColor: Colors.white,
                             padding: const EdgeInsets.symmetric(vertical: 14),
                             shape: RoundedRectangleBorder(

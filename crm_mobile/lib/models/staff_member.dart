@@ -229,7 +229,8 @@ class StaffMemberModel extends StaffMember {
       roleId: json['roleId'],
       isDefault: json['isDefault'] == true,
       reportingManagerId: json['reportingManagerId']?.toString(),
-      callTarget: (json['callTarget'] as num?)?.toInt(),
+      callTarget: (json['callTarget'] as num?)?.toInt() ??
+          int.tryParse(json['callTarget']?.toString() ?? ''),
       callTimeTarget: json['callTimeTarget']?.toString(),
     );
   }

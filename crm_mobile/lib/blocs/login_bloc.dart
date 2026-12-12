@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:crm_mobile/blocs/leads_bloc.dart';
+import 'package:crm_mobile/core/utils/dropdown_cache_helper.dart';
 import 'package:crm_mobile/usecases/login_usecase.dart';
 import 'package:crm_mobile/blocs/login_event.dart';
 import 'package:crm_mobile/blocs/login_state.dart';
@@ -57,6 +59,7 @@ class LoginBloc extends Bloc<LoginEvent, LoginState> {
       final launched = await service.startAuthorizationFlow(
         emailHint: event.emailHint,
       );
+      if (isClosed) return;
 
       if (!launched && attempt == _attempt && !emit.isDone) {
         emit(const LoginFailure(
@@ -90,32 +93,39 @@ class LoginBloc extends Bloc<LoginEvent, LoginState> {
     emit(const LoginLoading(message: 'Completing authentication...'));
 
     final user = event.user;
+    LeadsBloc.clearCache();
+    await DropdownCacheHelper.clear();
 
-    // Fetch privileges with a safety timeout
-    try {
-      if (sl.isRegistered<PrivilegeService>()) {
-        await sl<PrivilegeService>().fetchPrivileges().timeout(
-          const Duration(seconds: 5),
-          onTimeout: () {
-            debugPrint('Privilege fetch timed out');
-          },
-        );
-      }
-    } catch (e) {
-      debugPrint('Error fetching privileges on login: $e');
-    }
-
-    // Initialize FCM with a safety timeout
-    try {
-      await FcmService.instance.initialize().timeout(
-        const Duration(seconds: 5),
-        onTimeout: () {
-          debugPrint('FCM init timed out');
-        },
-      );
-    } catch (e) {
-      debugPrint('Error initializing FCM on login: $e');
-    }
+    // Fetch privileges and initialize FCM in parallel with safety timeouts
+    await Future.wait([
+      () async {
+        try {
+          if (sl.isRegistered<PrivilegeService>()) {
+            await sl<PrivilegeService>().fetchPrivileges().timeout(
+              const Duration(seconds: 5),
+              onTimeout: () {
+                debugPrint('Privilege fetch timed out');
+              },
+            );
+          }
+        } catch (e) {
+          debugPrint('Error fetching privileges on login: $e');
+        }
+      }(),
+      () async {
+        try {
+          await FcmService.instance.initialize().timeout(
+            const Duration(seconds: 5),
+            onTimeout: () {
+              debugPrint('FCM init timed out');
+            },
+          );
+        } catch (e) {
+          debugPrint('Error initializing FCM on login: $e');
+        }
+      }(),
+    ]);
+    if (isClosed) return;
 
     if (attempt == _attempt && !emit.isDone) emit(LoginSuccess(user));
   }

@@ -8,6 +8,8 @@ import 'package:crm_mobile/core/network/api_constants.dart';
 import 'package:crm_mobile/core/utils/navigation_service.dart';
 import 'package:crm_mobile/repositories/leads_repository.dart';
 
+enum NotificationNavigationTarget { lead, followup, staff, other }
+
 class AppNotification {
   final String id;
   final String title;
@@ -37,17 +39,105 @@ class AppNotification {
         'data': data,
       };
 
-  factory AppNotification.fromJson(Map<String, dynamic> json) => AppNotification(
-        id: json['id'] as String? ?? DateTime.now().millisecondsSinceEpoch.toString(),
-        title: json['title'] as String? ?? 'Notification',
-        body: json['body'] as String? ?? '',
-        type: json['type'] as String? ?? 'SYSTEM_ALERT',
-        timestamp: json['timestamp'] != null
-            ? DateTime.tryParse(json['timestamp'] as String) ?? DateTime.now()
-            : DateTime.now(),
-        isRead: json['isRead'] as bool? ?? false,
-        data: json['data'] as Map<String, dynamic>?,
-      );
+  factory AppNotification.fromJson(Map<String, dynamic> json) {
+    final id = json['id']?.toString() ??
+        DateTime.now().millisecondsSinceEpoch.toString();
+    final notificationType = (json['type'] ??
+            json['notificationType'] ??
+            json['referenceType'] ??
+            'SYSTEM_ALERT')
+        .toString()
+        .trim();
+    final rawTime = (json['timestamp'] ?? json['createdAt'])?.toString();
+    final parsedTime =
+        rawTime != null ? DateTime.tryParse(rawTime)?.toLocal() : null;
+
+    Map<String, dynamic> decodeMap(dynamic raw) {
+      if (raw is Map) return Map<String, dynamic>.from(raw);
+      if (raw is String && raw.trim().startsWith('{')) {
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map) return Map<String, dynamic>.from(decoded);
+        } catch (_) {}
+      }
+      return <String, dynamic>{};
+    }
+
+    final data = decodeMap(json['data']);
+    for (final nestedKey in const ['payload', 'metadata', 'extra']) {
+      final extra = decodeMap(json[nestedKey]);
+      extra.forEach((k, v) => data.putIfAbsent(k, () => v));
+    }
+
+    final referenceId = json['referenceId']?.toString().trim();
+    final referenceType = json['referenceType']?.toString().trim();
+
+    if (json['id'] != null) {
+      data.putIfAbsent('notificationId', () => id);
+    }
+    for (final passthroughKey in const [
+      'notificationType',
+      'entityType',
+      'entityId',
+      'targetId',
+      'recordId',
+      'objectId',
+      'leadId',
+      'lead_id',
+      'followupId',
+      'followUpId',
+      'follow_up_id',
+      'staffId',
+      'staff_id',
+      'memberId',
+      'phone',
+      'phoneNumber',
+      'mobile',
+      'action',
+      'module',
+      'screen',
+      'url',
+      'link',
+      'route',
+      'organizationId',
+      'isRead',
+      'createdAt',
+    ]) {
+      final v = json[passthroughKey];
+      if (v != null && v.toString().trim().isNotEmpty && v.toString().trim() != 'null') {
+        data.putIfAbsent(passthroughKey, () => v);
+      }
+    }
+    if (referenceId != null && referenceId.isNotEmpty && referenceId != 'null') {
+      data.putIfAbsent('referenceId', () => referenceId);
+      if (referenceType != null &&
+          referenceType.isNotEmpty &&
+          referenceType != 'null') {
+        data.putIfAbsent('referenceType', () => referenceType);
+      }
+      final refUpper = (referenceType ?? notificationType).toUpperCase();
+      if (refUpper.contains('FOLLOWUP') ||
+          refUpper.contains('FOLLOW_UP') ||
+          refUpper.contains('REMINDER')) {
+        data.putIfAbsent('followupId', () => referenceId);
+      } else if (refUpper.contains('LEAD') || refUpper.isEmpty) {
+        data.putIfAbsent('leadId', () => referenceId);
+      }
+    }
+    if (notificationType.isNotEmpty) {
+      data.putIfAbsent('type', () => notificationType);
+    }
+
+    return AppNotification(
+      id: id,
+      title: json['title']?.toString() ?? 'Notification',
+      body: (json['body'] ?? json['message'] ?? '').toString(),
+      type: notificationType.isNotEmpty ? notificationType : 'SYSTEM_ALERT',
+      timestamp: parsedTime ?? DateTime.now(),
+      isRead: json['isRead'] == true || json['read'] == true,
+      data: data.isEmpty ? null : data,
+    );
+  }
 }
 
 class NotificationService extends ValueNotifier<List<AppNotification>> {
@@ -62,6 +152,7 @@ class NotificationService extends ValueNotifier<List<AppNotification>> {
   bool _ttsInitialized = false;
   DateTime? _lastSelfLeadCreatedAt;
   String? _cachedUserId;
+  int _fetchGeneration = 0;
 
   bool get isRecentSelfLeadCreated =>
       _lastSelfLeadCreatedAt != null &&
@@ -174,26 +265,50 @@ class NotificationService extends ValueNotifier<List<AppNotification>> {
       }
 
       // 3. Nested data / payload object
-      if (data['data'] != null && data['data'] is Map) {
-        final d = data['data'] as Map;
-        final val = (d['leadId'] ?? d['lead_id'] ?? d['leadID'] ?? d['id'])?.toString().trim();
-        if (val != null && val.isNotEmpty && val != 'null') return val;
+      for (final containerKey in const ['data', 'payload', 'metadata', 'extra']) {
+        final rawContainer = data[containerKey];
+        Map? nestedMap;
+        if (rawContainer is Map) {
+          nestedMap = rawContainer;
+        } else if (rawContainer is String && rawContainer.trim().startsWith('{')) {
+          try {
+            final decoded = jsonDecode(rawContainer);
+            if (decoded is Map) nestedMap = decoded;
+          } catch (_) {}
+        }
+        if (nestedMap != null) {
+          final typedNested = Map<String, dynamic>.from(nestedMap);
+          final nestedLead = extractLeadId(typedNested);
+          if (nestedLead != null) return nestedLead;
+        }
       }
 
-      if (data['payload'] != null && data['payload'] is String) {
-        try {
-          final decoded = jsonDecode(data['payload']);
-          if (decoded is Map<String, dynamic>) {
-            final res = extractLeadId(decoded);
-            if (res != null) return res;
-          }
-        } catch (_) {}
+      // 3b. Route / link containing /leads/<id>
+      for (final pathKey in const ['route', 'url', 'link']) {
+        final pathVal = data[pathKey]?.toString().trim();
+        if (pathVal != null && pathVal.isNotEmpty) {
+          final match = RegExp(r'/leads?/([A-Za-z0-9\-_]+)').firstMatch(pathVal);
+          if (match != null) return match.group(1);
+        }
       }
 
       // 4. Entity / Generic keys
-      for (final key in ['entityId', 'entity_id', 'id', 'referenceId', 'refId']) {
+      final notifId = data['notificationId']?.toString().trim();
+      for (final key in [
+        'referenceId',
+        'refId',
+        'entityId',
+        'entity_id',
+        'targetId',
+        'recordId',
+        'objectId',
+        'id',
+      ]) {
         final val = data[key]?.toString().trim();
         if (val != null && val.isNotEmpty && val != 'null') {
+          if (key == 'id' && notifId != null && val == notifId) {
+            continue;
+          }
           return val;
         }
       }
@@ -214,9 +329,15 @@ class NotificationService extends ValueNotifier<List<AppNotification>> {
       return directId;
     }
 
-    // 2. Direct ID parameter
+    // 2. Direct ID parameter (skip if `id` is a notification record UUID)
     final cleanId = id?.trim();
-    if (cleanId != null && cleanId.isNotEmpty && cleanId != 'null') {
+    final isNotificationRecordWrapper = data != null &&
+        (_hasNotificationEnvelope(data) ||
+            (cleanId != null && data['id']?.toString().trim() == cleanId));
+    if (!isNotificationRecordWrapper &&
+        cleanId != null &&
+        cleanId.isNotEmpty &&
+        cleanId != 'null') {
       return cleanId;
     }
 
@@ -282,6 +403,28 @@ class NotificationService extends ValueNotifier<List<AppNotification>> {
           if (leadId != null && leadId.isNotEmpty) return leadId;
         } catch (_) {}
       }
+
+      // 4b. Search lead by leadNumber or quoted/named lead inside title/body
+      final queries = _extractLeadSearchQueries(title: title, body: body);
+      for (final query in queries) {
+        try {
+          final res = await sl<LeadsRepository>().searchLeads(query, page: 0, size: 5);
+          final matchedId = res.fold<String?>((_) => null, (leads) {
+            if (leads.isEmpty) return null;
+            final qLower = query.toLowerCase();
+            for (final l in leads) {
+              final fullName = '${l.firstName} ${l.lastName}'.trim().toLowerCase();
+              if (l.leadNumber.trim().toLowerCase() == qLower ||
+                  fullName == qLower ||
+                  l.firstName.trim().toLowerCase() == qLower) {
+                return l.id;
+              }
+            }
+            return leads.first.id;
+          });
+          if (matchedId != null && matchedId.isNotEmpty) return matchedId;
+        } catch (_) {}
+      }
     }
 
     // 5. Fallback candidate ID so user is never stranded
@@ -292,20 +435,465 @@ class NotificationService extends ValueNotifier<List<AppNotification>> {
     return null;
   }
 
+  static List<String> _extractLeadSearchQueries({String? title, String? body}) {
+    final queries = <String>[];
+    void addQuery(String? raw) {
+      final clean = raw?.trim();
+      if (clean != null && clean.length >= 2 && !queries.contains(clean)) {
+        queries.add(clean);
+      }
+    }
+
+    final text = '${title ?? ''} ${body ?? ''}'.trim();
+    if (text.isEmpty) return queries;
+
+    final leadNumMatch = RegExp(r'\bLD\d+\b', caseSensitive: false).firstMatch(text);
+    if (leadNumMatch != null) {
+      addQuery(leadNumMatch.group(0));
+    }
+
+    for (final pattern in [
+      RegExp(r"'([^']{2,60})'"),
+      RegExp(r'"([^"]{2,60})"'),
+    ]) {
+      for (final match in pattern.allMatches(text)) {
+        final quoted = match.group(1)?.trim();
+        if (quoted != null && quoted.isNotEmpty) {
+          addQuery(quoted);
+          final beforeParen = quoted.split('(').first.trim();
+          addQuery(beforeParen);
+        }
+      }
+    }
+
+    final afterLeadMatch = RegExp(
+      r'\blead(?:\s+for|\s*[:\-])?\s+([A-Za-z][A-Za-z0-9\s\.]{1,40})',
+      caseSensitive: false,
+    ).firstMatch(body ?? title ?? '');
+    if (afterLeadMatch != null) {
+      final candidate = afterLeadMatch
+          .group(1)
+          ?.split(RegExp(r'\s+(?:has been|was|is|assigned|created|updated|on|at)\b', caseSensitive: false))
+          .first
+          .trim();
+      addQuery(candidate);
+    }
+
+    return queries;
+  }
+
+  static bool _hasNotificationEnvelope(Map<String, dynamic>? data) {
+    if (data == null) return false;
+    final idVal = data['id']?.toString().trim();
+    final notifId = data['notificationId']?.toString().trim();
+    return data.containsKey('organizationId') ||
+        data.containsKey('isRead') ||
+        data.containsKey('createdAt') ||
+        (notifId != null && notifId.isNotEmpty && (idVal == null || idVal == notifId));
+  }
+
+  static List<String> _collectTypeSignals(String? type, Map<String, dynamic>? data) {
+    final signals = <String>[];
+    void addSignal(dynamic raw) {
+      final s = raw?.toString().trim();
+      if (s != null && s.isNotEmpty && s.toLowerCase() != 'null') {
+        signals.add(s.toUpperCase());
+      }
+    }
+
+    addSignal(type);
+    if (data != null) {
+      for (final key in const [
+        'notificationType',
+        'referenceType',
+        'entityType',
+        'type',
+        'category',
+        'module',
+        'screen',
+        'eventType',
+        'event',
+        'action',
+      ]) {
+        addSignal(data[key]);
+      }
+    }
+    return signals;
+  }
+
+  static String? _firstIdFromKeys(
+    Map<String, dynamic>? data,
+    List<String> keys, {
+    List<String> nestedContainers = const [],
+  }) {
+    if (data == null) return null;
+    for (final key in keys) {
+      final val = data[key]?.toString().trim();
+      if (val != null && val.isNotEmpty && val.toLowerCase() != 'null') {
+        return val;
+      }
+    }
+    for (final container in nestedContainers) {
+      final nested = data[container];
+      if (nested is Map) {
+        final nestedId = nested['id']?.toString().trim();
+        if (nestedId != null &&
+            nestedId.isNotEmpty &&
+            nestedId.toLowerCase() != 'null') {
+          return nestedId;
+        }
+      }
+    }
+    return null;
+  }
+
+  static NotificationNavigationTarget classifyNotification({
+    String? type,
+    String? title,
+    String? body,
+    Map<String, dynamic>? data,
+  }) {
+    final signals = _collectTypeSignals(type, data);
+    final hasFollowSignal = signals.any((s) => s.contains('FOLLOW'));
+    final hasLeadSignal = signals.any((s) => s.contains('LEAD'));
+    final hasStaffSignal = signals.any(
+      (s) =>
+          s.contains('STAFF') ||
+          s.contains('EMPLOYEE') ||
+          s.contains('TEAM_MEMBER') ||
+          s == 'USER' ||
+          s == 'USER_CREATED' ||
+          s == 'USER_UPDATED',
+    );
+
+    if (hasFollowSignal) return NotificationNavigationTarget.followup;
+    if (hasStaffSignal && !hasLeadSignal) return NotificationNavigationTarget.staff;
+    if (hasLeadSignal) return NotificationNavigationTarget.lead;
+
+    if (_firstIdFromKeys(
+          data,
+          const ['followupId', 'followUpId', 'follow_up_id'],
+          nestedContainers: const ['followup', 'followUp'],
+        ) !=
+        null) {
+      return NotificationNavigationTarget.followup;
+    }
+    if (_firstIdFromKeys(
+          data,
+          const ['staffId', 'staff_id', 'memberId', 'member_id'],
+          nestedContainers: const ['staff', 'member'],
+        ) !=
+        null) {
+      return NotificationNavigationTarget.staff;
+    }
+    if (_firstIdFromKeys(
+          data,
+          const ['leadId', 'lead_id', 'leadUuid', 'lead_uuid'],
+          nestedContainers: const ['lead', 'leadDetails'],
+        ) !=
+        null) {
+      return NotificationNavigationTarget.lead;
+    }
+
+    final lowerTitle = (title ?? '').toLowerCase();
+    final lowerBody = (body ?? '').toLowerCase();
+    final combined = '$lowerTitle $lowerBody';
+
+    if (combined.contains('follow-up') ||
+        combined.contains('followup') ||
+        combined.contains('follow up')) {
+      return NotificationNavigationTarget.followup;
+    }
+
+    final hasLeadTitle =
+        lowerTitle.contains('lead') || lowerTitle.contains('quick invite');
+    if (hasLeadTitle) {
+      return NotificationNavigationTarget.lead;
+    }
+
+    const staffPhrases = [
+      'create staff',
+      'created staff',
+      'staff created',
+      'new staff',
+      'update staff',
+      'updated staff',
+      'staff updated',
+      'staff member',
+      'staff activated',
+      'staff deactivated',
+      'staff profile',
+      'staff role',
+      'staff target',
+      'user created',
+      'user updated',
+    ];
+    if (lowerTitle.contains('staff') ||
+        staffPhrases.any((phrase) => combined.contains(phrase))) {
+      return NotificationNavigationTarget.staff;
+    }
+
+    final leadWordPattern = RegExp(r'\bleads?\b');
+    if (leadWordPattern.hasMatch(lowerBody) ||
+        RegExp(r'(?:\+91|0)?[6-9]\d{9}').hasMatch(combined)) {
+      return NotificationNavigationTarget.lead;
+    }
+
+    if (_firstIdFromKeys(
+          data,
+          const ['phone', 'phoneNumber', 'mobile'],
+        ) !=
+        null) {
+      return NotificationNavigationTarget.lead;
+    }
+
+    return NotificationNavigationTarget.other;
+  }
+
+  static String? extractStaffId(Map<String, dynamic>? data, {String? id}) {
+    final explicitStaffId = _firstIdFromKeys(
+      data,
+      const [
+        'staffId',
+        'staff_id',
+        'memberId',
+        'member_id',
+        'targetUserId',
+        'target_user_id',
+        'createdUserId',
+        'updatedUserId',
+      ],
+      nestedContainers: const ['staff', 'member'],
+    );
+    if (explicitStaffId != null) return explicitStaffId;
+
+    final refType = (data?['referenceType'] ?? data?['entityType'])
+        ?.toString()
+        .toUpperCase();
+    final allowReference =
+        refType == null || (!refType.contains('LEAD') && !refType.contains('FOLLOW'));
+    if (allowReference) {
+      final refId = _firstIdFromKeys(data, const ['referenceId', 'entityId']);
+      if (refId != null) return refId;
+    }
+
+    if (!_hasNotificationEnvelope(data)) {
+      final nonEnvelopeId =
+          _firstIdFromKeys(data, const ['userId', 'id']) ?? id?.trim();
+      if (nonEnvelopeId != null &&
+          nonEnvelopeId.isNotEmpty &&
+          nonEnvelopeId.toLowerCase() != 'null') {
+        return nonEnvelopeId;
+      }
+    }
+    return null;
+  }
+
+  static String? _extractFollowUpId(Map<String, dynamic>? data, {String? id}) {
+    final explicitFollowUpId = _firstIdFromKeys(
+      data,
+      const ['followupId', 'followUpId', 'follow_up_id'],
+      nestedContainers: const ['followup', 'followUp'],
+    );
+    if (explicitFollowUpId != null) return explicitFollowUpId;
+
+    final refType = (data?['referenceType'] ?? data?['entityType'])
+        ?.toString()
+        .toUpperCase();
+    if (refType == null || !refType.contains('STAFF')) {
+      final refId = _firstIdFromKeys(data, const ['referenceId', 'entityId']);
+      if (refId != null) return refId;
+    }
+
+    if (!_hasNotificationEnvelope(data)) {
+      final fallback = _firstIdFromKeys(data, const ['id']) ?? id?.trim();
+      if (fallback != null &&
+          fallback.isNotEmpty &&
+          fallback.toLowerCase() != 'null') {
+        return fallback;
+      }
+    }
+    return null;
+  }
+
+  static Future<String?> _resolveLeadIdFromFollowUpId(String followupId) async {
+    if (!sl.isRegistered<ApiClient>()) return null;
+    try {
+      final res = await sl<ApiClient>()
+          .get('${ApiUrl.leadService}/leads/followups/$followupId');
+      final body = res.data;
+      if (body is! Map) return null;
+      final dataNode = body['data'];
+      if (dataNode is Map) {
+        final direct = _firstIdFromKeys(
+          Map<String, dynamic>.from(dataNode),
+          const ['leadId', 'lead_id'],
+          nestedContainers: const ['lead', 'leadDetails'],
+        );
+        if (direct != null) return direct;
+
+        for (final listKey in const ['followups', 'content']) {
+          final list = dataNode[listKey];
+          if (list is List && list.isNotEmpty && list.first is Map) {
+            final itemLeadId = list.first['leadId']?.toString().trim();
+            if (itemLeadId != null &&
+                itemLeadId.isNotEmpty &&
+                itemLeadId.toLowerCase() != 'null') {
+              return itemLeadId;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   static Future<void> handleNotificationNavigation({
     String? id,
     String? type,
     String? title,
     String? body,
     Map<String, dynamic>? data,
+    bool openNotificationsIfOther = false,
   }) async {
-    final targetId = await resolveLeadId(data, id: id, title: title, body: body);
-    if (targetId == null || targetId.isEmpty) return;
+    final target = classifyNotification(
+      type: type,
+      title: title,
+      body: body,
+      data: data,
+    );
+    debugPrint(
+      '[NotificationNav] target=$target id=$id type=$type title=$title dataKeys=${data?.keys.toList()}',
+    );
 
-    if (isFollowUpNotification(type: type, title: title, body: body, data: data)) {
-      NavigationService.navigateToLeadFollowUpDetails(targetId);
-    } else {
-      NavigationService.navigateToLeadDetails(targetId);
+    if (target == NotificationNavigationTarget.staff) {
+      final staffId = extractStaffId(data, id: id);
+      final staffName = data?['staffName']?.toString() ??
+          data?['fullName']?.toString() ??
+          data?['memberName']?.toString();
+      if (staffId != null && staffId.isNotEmpty) {
+        NavigationService.navigateToStaffDetails(staffId, staffName: staffName);
+      } else {
+        NavigationService.navigateToStaffList();
+      }
+      return;
+    }
+
+    if (target == NotificationNavigationTarget.followup) {
+      final explicitLeadId = _firstIdFromKeys(
+        data,
+        const ['leadId', 'lead_id', 'leadUuid', 'lead_uuid'],
+        nestedContainers: const ['lead', 'leadDetails'],
+      );
+      if (explicitLeadId != null) {
+        NavigationService.navigateToLeadFollowUpDetails(explicitLeadId);
+        return;
+      }
+
+      final refType = (data?['referenceType'] ?? data?['entityType'])
+          ?.toString()
+          .toUpperCase();
+      final followupOrRefId = _extractFollowUpId(data, id: id);
+      if (followupOrRefId != null && followupOrRefId.isNotEmpty) {
+        if (refType != null && refType.contains('LEAD')) {
+          NavigationService.navigateToLeadFollowUpDetails(followupOrRefId);
+          return;
+        }
+        final resolvedLeadId =
+            await _resolveLeadIdFromFollowUpId(followupOrRefId);
+        NavigationService.navigateToLeadFollowUpDetails(
+          (resolvedLeadId != null && resolvedLeadId.isNotEmpty)
+              ? resolvedLeadId
+              : followupOrRefId,
+        );
+        return;
+      }
+
+      final safeData = _withoutEnvelopeId(data);
+      final searchedLeadId =
+          await resolveLeadId(safeData, title: title, body: body);
+      if (searchedLeadId != null && searchedLeadId.isNotEmpty) {
+        NavigationService.navigateToLeadFollowUpDetails(searchedLeadId);
+      } else {
+        NavigationService.navigateToFollowUps();
+      }
+      return;
+    }
+
+    if (target == NotificationNavigationTarget.lead) {
+      final explicitLeadId = _firstIdFromKeys(
+        data,
+        const ['leadId', 'lead_id', 'leadUuid', 'lead_uuid'],
+        nestedContainers: const ['lead', 'leadDetails'],
+      );
+      if (explicitLeadId != null) {
+        NavigationService.navigateToLeadDetails(explicitLeadId);
+        return;
+      }
+
+      final refType = (data?['referenceType'] ?? data?['entityType'])
+          ?.toString()
+          .toUpperCase();
+      if (refType == null ||
+          (!refType.contains('STAFF') && !refType.contains('FOLLOW'))) {
+        final refId = _firstIdFromKeys(data, const ['referenceId', 'entityId']);
+        if (refId != null) {
+          NavigationService.navigateToLeadDetails(refId);
+          return;
+        }
+      }
+
+      final isEnvelope = _hasNotificationEnvelope(data);
+      final targetLeadId = await resolveLeadId(
+        isEnvelope ? _withoutEnvelopeId(data) : data,
+        id: isEnvelope ? null : id,
+        title: title,
+        body: body,
+      );
+      if (targetLeadId != null && targetLeadId.isNotEmpty) {
+        NavigationService.navigateToLeadDetails(targetLeadId);
+      }
+      return;
+    }
+
+    if (openNotificationsIfOther) {
+      NavigationService.navigateToNotifications();
+    }
+  }
+
+  static Map<String, dynamic>? _withoutEnvelopeId(Map<String, dynamic>? data) {
+    if (data == null) return null;
+    final copy = Map<String, dynamic>.from(data);
+    if (_hasNotificationEnvelope(copy)) {
+      copy.remove('id');
+      copy.remove('notificationId');
+    }
+    return copy;
+  }
+
+  static String _resolveStoredType(
+    String? type, {
+    String? title,
+    String? body,
+    Map<String, dynamic>? data,
+  }) {
+    switch (classifyNotification(type: type, title: title, body: body, data: data)) {
+      case NotificationNavigationTarget.followup:
+        return 'FOLLOWUP';
+      case NotificationNavigationTarget.staff:
+        return 'STAFF';
+      case NotificationNavigationTarget.lead:
+        return 'LEAD';
+      case NotificationNavigationTarget.other:
+        final explicit = type?.trim();
+        if (explicit != null && explicit.isNotEmpty) return explicit;
+        final fromData = data?['notificationType']?.toString().trim() ??
+            data?['referenceType']?.toString().trim() ??
+            data?['type']?.toString().trim();
+        if (fromData != null && fromData.isNotEmpty && fromData != 'null') {
+          return fromData;
+        }
+        return 'SYSTEM_ALERT';
     }
   }
 
@@ -365,17 +953,126 @@ class NotificationService extends ValueNotifier<List<AppNotification>> {
     }
   }
 
+  static List<dynamic>? _firstList(Map<dynamic, dynamic> map, List<String> keys) {
+    for (final key in keys) {
+      final candidate = map[key];
+      if (candidate is List) return candidate;
+    }
+    return null;
+  }
+
+  static bool _inferHasMore(
+    Map<dynamic, dynamic> meta,
+    int itemCount,
+    int page,
+    int size,
+  ) {
+    if (meta['last'] is bool) return !(meta['last'] as bool);
+    if (meta['hasNext'] is bool) return meta['hasNext'] as bool;
+    if (meta['hasMore'] is bool) return meta['hasMore'] as bool;
+    if (meta['totalPages'] is int) return (page + 1) < (meta['totalPages'] as int);
+    return itemCount >= size;
+  }
+
+  Future<bool> fetchNotifications({
+    int page = 0,
+    int size = 20,
+    bool append = false,
+  }) async {
+    final gen = ++_fetchGeneration;
+    if (!sl.isRegistered<ApiClient>()) {
+      await _loadNotifications();
+      return false;
+    }
+
+    final response = await sl<ApiClient>().get(
+      '${ApiUrl.notificationService}/notifications',
+      queryParameters: {'page': page, 'size': size},
+    );
+
+    dynamic body = response.data;
+    if (body is String) {
+      final trimmed = body.trim();
+      if (trimmed.isNotEmpty) {
+        body = jsonDecode(trimmed);
+      }
+    }
+
+    List<dynamic>? rawList;
+    bool hasMore = false;
+
+    if (body is List) {
+      rawList = body;
+      hasMore = rawList.length >= size;
+    } else if (body is Map) {
+      final dataNode = body['data'];
+      if (dataNode is List) {
+        rawList = dataNode;
+        hasMore = _inferHasMore(body, rawList.length, page, size);
+      } else if (dataNode is Map) {
+        rawList = _firstList(
+          dataNode,
+          const ['content', 'notifications', 'items', 'records', 'list'],
+        );
+        hasMore = rawList != null &&
+            _inferHasMore(
+              {...body, ...dataNode},
+              rawList.length,
+              page,
+              size,
+            );
+      } else {
+        rawList = _firstList(
+          body,
+          const ['content', 'notifications', 'items', 'records', 'list'],
+        );
+        hasMore = rawList != null && _inferHasMore(body, rawList.length, page, size);
+      }
+
+      if (body['success'] == false && rawList == null) {
+        throw Exception(
+          body['message']?.toString() ?? 'Failed to load notifications',
+        );
+      }
+    }
+
+    final fetched = <AppNotification>[];
+    final seenIds = <String>{};
+    for (final item in rawList ?? const <dynamic>[]) {
+      if (item is! Map) continue;
+      final parsed = AppNotification.fromJson(Map<String, dynamic>.from(item));
+      if (seenIds.add(parsed.id)) {
+        fetched.add(parsed);
+      }
+    }
+
+    if (gen != _fetchGeneration) return hasMore;
+
+    if (append) {
+      final existingIds = value.map((n) => n.id).toSet();
+      value = [...value, ...fetched.where((n) => !existingIds.contains(n.id))];
+    } else {
+      value = fetched;
+    }
+    await _saveNotifications();
+    return hasMore;
+  }
+
   Future<void> refresh() async {
-    await _loadNotifications();
+    await fetchNotifications(page: 0, size: 20);
   }
 
   Future<void> _loadNotifications() async {
+    final startGen = _fetchGeneration;
     try {
       final prefs = await _getPrefs();
       if (prefs == null) return;
       _cachedUserId ??= prefs.getString('userId');
       final rawJson = prefs.getString(_storageKey);
-      if (rawJson != null && rawJson.isNotEmpty) {
+      if (rawJson != null &&
+          rawJson.isNotEmpty &&
+          startGen == _fetchGeneration &&
+          value.isEmpty) {
         final List<dynamic> decoded = jsonDecode(rawJson);
         value = decoded.map((item) => AppNotification.fromJson(item as Map<String, dynamic>)).toList();
       }
@@ -414,6 +1111,7 @@ class NotificationService extends ValueNotifier<List<AppNotification>> {
     Map<String, dynamic>? data,
     bool speakTitle = false,
   }) async {
+    _fetchGeneration++;
     final notificationId = data?['notificationId']?.toString() ??
         data?['id']?.toString() ??
         DateTime.now().millisecondsSinceEpoch.toString();
@@ -426,7 +1124,7 @@ class NotificationService extends ValueNotifier<List<AppNotification>> {
       id: notificationId,
       title: title,
       body: body,
-      type: type ?? data?['type']?.toString() ?? 'SYSTEM_ALERT',
+      type: _resolveStoredType(type, title: title, body: body, data: data),
       timestamp: DateTime.now(),
       isRead: false,
       data: data,
@@ -460,12 +1158,14 @@ class NotificationService extends ValueNotifier<List<AppNotification>> {
     }).toList();
 
     if (updated) {
+      _fetchGeneration++;
       value = newList;
       _saveNotifications();
     }
   }
 
   void markAllAsRead() {
+    _fetchGeneration++;
     value = value
         .map((n) => AppNotification(
               id: n.id,
@@ -481,6 +1181,7 @@ class NotificationService extends ValueNotifier<List<AppNotification>> {
   }
 
   void clearAll() {
+    _fetchGeneration++;
     value = [];
     _saveNotifications();
   }

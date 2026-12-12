@@ -671,7 +671,7 @@ class _BlockNumbersScreenState extends State<BlockNumbersScreen> {
                         height: 48,
                         child: ElevatedButton(
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.primary,
+                            backgroundColor: AppColors.buttonPrimary,
                             foregroundColor: Colors.white,
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(10),
@@ -837,7 +837,7 @@ class _BlockNumbersScreenState extends State<BlockNumbersScreen> {
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
+              backgroundColor: AppColors.buttonPrimary,
               foregroundColor: Colors.white,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(8),
@@ -912,7 +912,7 @@ class _BlockNumbersScreenState extends State<BlockNumbersScreen> {
       ),
       floatingActionButton: _canCreate
           ? FloatingActionButton.extended(
-              backgroundColor: AppColors.primary,
+              backgroundColor: AppColors.buttonPrimary,
               foregroundColor: Colors.white,
               elevation: 2,
               icon: const Icon(Icons.add_rounded),
@@ -1077,7 +1077,7 @@ class _BlockNumbersScreenState extends State<BlockNumbersScreen> {
                             ElevatedButton(
                               onPressed: () => _fetchNumbers(),
                               style: ElevatedButton.styleFrom(
-                                backgroundColor: AppColors.primary,
+                                backgroundColor: AppColors.buttonPrimary,
                                 foregroundColor: Colors.white,
                               ),
                               child: const Text('Try Again'),
@@ -1128,7 +1128,7 @@ class _BlockNumbersScreenState extends State<BlockNumbersScreen> {
                                     const SizedBox(height: 20),
                                     ElevatedButton.icon(
                                       style: ElevatedButton.styleFrom(
-                                        backgroundColor: AppColors.primary,
+                                        backgroundColor: AppColors.buttonPrimary,
                                         foregroundColor: Colors.white,
                                         shape: RoundedRectangleBorder(
                                           borderRadius: BorderRadius.circular(10),

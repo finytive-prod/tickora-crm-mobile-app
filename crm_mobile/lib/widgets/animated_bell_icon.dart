@@ -97,99 +97,107 @@ class _AnimatedBellIconState extends State<AnimatedBellIcon>
   Widget build(BuildContext context) {
     final hasUnread = widget.unreadCount > 0;
 
-    return InkWell(
-      onTap: widget.onTap,
-      borderRadius: BorderRadius.circular(24),
-      child: Padding(
-        padding: const EdgeInsets.all(6.0),
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            // 1. Continuous expanding vibration wave pulse ring (only when unread)
-            if (hasUnread)
-              AnimatedBuilder(
-                animation: _pulseAnimation,
-                builder: (context, child) {
-                  final size = 28.0 + (22.0 * _pulseAnimation.value);
-                  final opacity = (1.0 - _pulseAnimation.value).clamp(0.0, 1.0) * 0.45;
-                  return Container(
-                    width: size,
-                    height: size,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: AppColors.primary.withValues(alpha: opacity),
-                    ),
-                  );
-                },
-              ),
-
-            // 2. Bell icon: swinging animation when unread, static when no unread
-            if (hasUnread)
-              AnimatedBuilder(
-                animation: _controller,
-                builder: (context, child) {
-                  return Transform.scale(
-                    scale: _scaleAnimation.value,
-                    child: Transform.rotate(
-                      angle: _rotationAnimation.value,
-                      child: const Icon(
-                        Icons.notifications_active_rounded,
-                        color: AppColors.primary,
-                        size: 24,
-                      ),
-                    ),
-                  );
-                },
-              )
-            else
-              const Icon(
-                Icons.notifications_none_rounded,
-                color: AppColors.textPrimary,
-                size: 24,
-              ),
-
-            // 3. Unread count badge
-            if (hasUnread)
-              Positioned(
-                top: 0,
-                right: 0,
-                child: AnimatedBuilder(
-                  animation: _scaleAnimation,
+    return RepaintBoundary(
+      child: SizedBox(
+        width: 48,
+        height: 48,
+        child: InkWell(
+          onTap: widget.onTap,
+          customBorder: const CircleBorder(),
+          child: Stack(
+            clipBehavior: Clip.none,
+            alignment: Alignment.center,
+            children: [
+              // 1. Expanding vibration wave pulse ring rendered via Transform so layout never shifts
+              if (hasUnread)
+                AnimatedBuilder(
+                  animation: _pulseAnimation,
                   builder: (context, child) {
+                    final opacity = (1.0 - _pulseAnimation.value).clamp(0.0, 1.0) * 0.45;
                     return Transform.scale(
-                      scale: _scaleAnimation.value,
+                      scale: 1.0 + (0.7 * _pulseAnimation.value),
                       child: Container(
-                        padding: const EdgeInsets.all(3),
+                        width: 28,
+                        height: 28,
                         decoration: BoxDecoration(
-                          color: AppColors.primary,
                           shape: BoxShape.circle,
-                          boxShadow: [
-                            BoxShadow(
-                              color: AppColors.primary.withValues(alpha: 0.5),
-                              blurRadius: 4,
-                              spreadRadius: 1,
-                            ),
-                          ],
-                        ),
-                        constraints: const BoxConstraints(
-                          minWidth: 16,
-                          minHeight: 16,
-                        ),
-                        child: Text(
-                          widget.unreadCount > 9 ? '9+' : widget.unreadCount.toString(),
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 9,
-                            fontWeight: FontWeight.bold,
-                          ),
+                          color: AppColors.primary.withValues(alpha: opacity),
                         ),
                       ),
                     );
                   },
                 ),
-              ),
-          ],
+
+              // 2. Bell icon: swinging animation when unread, static when no unread
+              if (hasUnread)
+                AnimatedBuilder(
+                  animation: _controller,
+                  child: const Icon(
+                    Icons.notifications_active_rounded,
+                    color: AppColors.primary,
+                    size: 24,
+                  ),
+                  builder: (context, child) {
+                    return Transform.scale(
+                      scale: _scaleAnimation.value,
+                      child: Transform.rotate(
+                        angle: _rotationAnimation.value,
+                        child: child,
+                      ),
+                    );
+                  },
+                )
+              else
+                const Icon(
+                  Icons.notifications_none_rounded,
+                  color: AppColors.textPrimary,
+                  size: 24,
+                ),
+
+              // 3. Unread count badge
+              if (hasUnread)
+                Positioned(
+                  top: 6,
+                  right: 6,
+                  child: AnimatedBuilder(
+                    animation: _scaleAnimation,
+                    child: Container(
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary,
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                            color: AppColors.primary.withValues(alpha: 0.5),
+                            blurRadius: 4,
+                            spreadRadius: 1,
+                          ),
+                        ],
+                      ),
+                      constraints: const BoxConstraints(
+                        minWidth: 16,
+                        minHeight: 16,
+                      ),
+                      child: Text(
+                        widget.unreadCount > 9 ? '9+' : widget.unreadCount.toString(),
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 9,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    builder: (context, child) {
+                      return Transform.scale(
+                        scale: _scaleAnimation.value,
+                        child: child,
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );

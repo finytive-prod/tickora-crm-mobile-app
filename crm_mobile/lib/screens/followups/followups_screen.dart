@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:crm_mobile/core/network/error_handler.dart';
 import 'package:crm_mobile/core/theme/app_colors.dart';
 import 'package:crm_mobile/widgets/spinning_logo.dart';
 import 'package:crm_mobile/widgets/empty_state_widget.dart';
@@ -19,19 +20,21 @@ import 'lead_followup_details_screen.dart';
 import 'add_followup_screen.dart';
 
 class FollowUpsScreen extends StatelessWidget {
-  const FollowUpsScreen({super.key});
+  final bool showBackButton;
+  const FollowUpsScreen({super.key, this.showBackButton = false});
 
   @override
   Widget build(BuildContext context) {
     return BlocProvider(
       create: (_) => sl<FollowUpsBloc>()..add(const FetchFollowUps(category: 'TODAY')),
-      child: const FollowUpsScreenView(),
+      child: FollowUpsScreenView(showBackButton: showBackButton),
     );
   }
 }
 
 class FollowUpsScreenView extends StatefulWidget {
-  const FollowUpsScreenView({super.key});
+  final bool showBackButton;
+  const FollowUpsScreenView({super.key, this.showBackButton = false});
 
   @override
   State<FollowUpsScreenView> createState() => _FollowUpsScreenViewState();
@@ -154,9 +157,23 @@ class _FollowUpsScreenViewState extends State<FollowUpsScreenView> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text(
-                    'Follow-ups',
-                    style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: AppColors.textPrimary),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (widget.showBackButton) ...[
+                        IconButton(
+                          icon: const Icon(Icons.arrow_back, color: AppColors.textPrimary),
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(),
+                          onPressed: () => Navigator.maybePop(context),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      const Text(
+                        'Follow-ups',
+                        style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: AppColors.textPrimary),
+                      ),
+                    ],
                   ),
                   IconButton(
                     icon: const Icon(Icons.refresh, color: AppColors.textPrimary),
@@ -290,15 +307,13 @@ class _FollowUpsScreenViewState extends State<FollowUpsScreenView> {
                   if (state is FollowUpsLoading) {
                     return const Center(child: SpinningLogo(size: 60));
                   } else if (state is FollowUpsError) {
-                    if (state.message.contains('503') || state.message.contains('Service Unavailable')) {
+                    if (ErrorHandler.isServerDownMessage(state.message)) {
                       return ServerError503Widget(
                         onRetry: () => context.read<FollowUpsBloc>().add(
                           FetchFollowUps(category: _getApiCategory(_selectedTab), page: 0, isRefresh: true),
                         ),
                       );
-                    } else if (state.message.toLowerCase().contains('internet') ||
-                        state.message.toLowerCase().contains('connection') ||
-                        state.message.toLowerCase().contains('timed out')) {
+                    } else if (ErrorHandler.isNetworkMessage(state.message)) {
                       return PoorInternetWidget(
                         onRetry: () => context.read<FollowUpsBloc>().add(
                           FetchFollowUps(category: _getApiCategory(_selectedTab), page: 0, isRefresh: true),
@@ -755,7 +770,7 @@ class _FollowUpsScreenViewState extends State<FollowUpsScreenView> {
                     icon: const Icon(Icons.add, size: 16, color: Colors.white),
                     label: const Text('Add Follow Up', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primary,
+                      backgroundColor: AppColors.buttonPrimary,
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                       padding: const EdgeInsets.symmetric(vertical: 10),
                     ),

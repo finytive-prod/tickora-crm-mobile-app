@@ -70,11 +70,6 @@ class _ExpandableFabState extends State<ExpandableFab> with SingleTickerProvider
   Widget build(BuildContext context) {
     final priv = sl<PrivilegeService>();
     final canCreateLead = priv.hasPrivilege('LEAD_CREATE');
-    final canUseDialer = priv.hasPrivilege('CALL_READ') || priv.hasPrivilege('DASHBOARD_READ') || priv.hasPrivilege('LEAD_READ');
-
-    if (!canCreateLead && !canUseDialer) {
-      return const SizedBox.shrink();
-    }
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -100,7 +95,7 @@ class _ExpandableFabState extends State<ExpandableFab> with SingleTickerProvider
                   _buildActionItem(
                     label: 'Add Single Lead',
                     icon: Icons.person_add,
-                    color: AppColors.primary,
+                    color: AppColors.buttonPrimary,
                     onTap: () => _navigateTo(const AddLeadScreen()),
                   ),
                   const SizedBox(height: 16),
@@ -110,7 +105,7 @@ class _ExpandableFabState extends State<ExpandableFab> with SingleTickerProvider
           ),
           FloatingActionButton(
             heroTag: 'expandable_fab_main',
-            backgroundColor: AppColors.primary,
+            backgroundColor: AppColors.buttonPrimary,
             shape: const CircleBorder(),
             onPressed: _toggle,
             child: AnimatedIcon(
@@ -119,27 +114,26 @@ class _ExpandableFabState extends State<ExpandableFab> with SingleTickerProvider
               color: Colors.white,
             ),
           ),
-          if (canUseDialer) const SizedBox(height: 12),
+          const SizedBox(height: 12),
         ],
-        if (canUseDialer)
-          FloatingActionButton(
-            heroTag: 'dialer_fab_under_3_line',
-            backgroundColor: Colors.teal,
-            shape: const CircleBorder(),
-            onPressed: () {
-              final bloc = context.read<LeadsBloc>();
-              showModalBottomSheet(
-                context: context,
-                isScrollControlled: true,
-                backgroundColor: Colors.transparent,
-                builder: (modalContext) => BlocProvider<LeadsBloc>.value(
-                  value: bloc,
-                  child: const InAppDialpadBottomSheet(),
-                ),
-              );
-            },
-            child: const Icon(Icons.dialpad, color: Colors.white, size: 24),
-          ),
+        FloatingActionButton(
+          heroTag: 'dialer_fab_under_3_line',
+          backgroundColor: Colors.teal,
+          shape: const CircleBorder(),
+          onPressed: () {
+            final bloc = context.read<LeadsBloc>();
+            showModalBottomSheet(
+              context: context,
+              isScrollControlled: true,
+              backgroundColor: Colors.transparent,
+              builder: (modalContext) => BlocProvider<LeadsBloc>.value(
+                value: bloc,
+                child: const InAppDialpadBottomSheet(),
+              ),
+            );
+          },
+          child: const Icon(Icons.dialpad, color: Colors.white, size: 24),
+        ),
       ],
     );
   }

@@ -1028,7 +1028,7 @@ class _LeadCallLogsTabState extends State<LeadCallLogsTab> {
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                   decoration: BoxDecoration(
-                    color: AppColors.primary,
+                    color: AppColors.buttonPrimary,
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Row(
@@ -2010,7 +2010,7 @@ class _LeadCallLogsTabState extends State<LeadCallLogsTab> {
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                     decoration: BoxDecoration(
-                      color: AppColors.primary,
+                      color: AppColors.buttonPrimary,
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: Row(

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:dartz/dartz.dart' show Either, Left;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
@@ -19,6 +20,9 @@ import 'package:crm_mobile/usecases/get_staff_users_usecase.dart';
 import 'package:crm_mobile/repositories/leads_repository.dart';
 import 'package:crm_mobile/screens/leads/lead_details_screen.dart';
 import 'package:crm_mobile/core/services/privilege_service.dart';
+import 'package:crm_mobile/core/error/failure.dart';
+import 'package:crm_mobile/core/network/error_handler.dart';
+import 'package:crm_mobile/core/utils/dropdown_cache_helper.dart';
 
 class QuickInviteScreen extends StatefulWidget {
   final String? initialPhoneNumber;
@@ -43,13 +47,19 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
   bool _submitted = false;
 
   String? _currentUserId;
-  List<StaffUser> _cachedOwners = [];
+  List<StaffUser> _directOwners = [];
   List<LeadStatus> _cachedStatuses = [];
   List<LeadSource> _cachedSources = [];
+  bool _isLoadingSources = false;
+  bool _hasFreshDirectSources = false;
+  bool _isLoadingOwners = false;
+  bool _ownersFetchFailed = false;
+  bool _isRefreshingDropdowns = false;
 
   Timer? _searchDebounce;
   bool _isCheckingPhone = false;
   bool _isExistingLead = false;
+  bool _canViewExistingLead = false;
   String? _existingLeadId;
   String? _existingLeadName;
   String? _existingAssignedTo;
@@ -65,15 +75,16 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
     }
     _loadCurrentUser();
     final cachedSources = LeadsBloc.cachedSources;
-    if (cachedSources != null && cachedSources.isNotEmpty) {
-      _cachedSources = List<LeadSource>.from(cachedSources);
+    final persistedSources = (cachedSources != null && cachedSources.isNotEmpty)
+        ? cachedSources
+        : DropdownCacheHelper.loadCachedSources();
+    if (persistedSources.isNotEmpty) {
+      _cachedSources = List<LeadSource>.from(persistedSources);
       _selectedSource ??= _cachedSources.first.id;
-    } else {
-      _fetchSourcesDirectly();
     }
-    context.read<LeadsBloc>().add(const FetchStaffUsers());
+    _fetchSourcesDirectly();
     context.read<LeadsBloc>().add(FetchLeadStatuses());
-    context.read<LeadsBloc>().add(FetchLeadSources());
+    context.read<LeadsBloc>().add(const FetchLeadSources(forceRefresh: true));
   }
 
   String? _formatDateTimeString(String dateStr) {
@@ -90,9 +101,13 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
     final text = _phoneController.text.trim();
     _searchDebounce?.cancel();
     if (text.length < 5) {
-      if (_isExistingLead || _existingLeadId != null || _isCheckingPhone) {
+      if (_isExistingLead ||
+          _canViewExistingLead ||
+          _existingLeadId != null ||
+          _isCheckingPhone) {
         setState(() {
           _isExistingLead = false;
+          _canViewExistingLead = false;
           _existingLeadId = null;
           _existingLeadName = null;
           _existingAssignedTo = null;
@@ -122,13 +137,14 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
       final repo = sl<LeadsRepository>();
       final response = await repo.searchLeadByNumber(cleanPhone);
 
-      if (!mounted) return;
+      if (!mounted || _phoneController.text.trim() != cleanPhone) return;
 
       response.fold(
         (failure) {
           setState(() {
             _isCheckingPhone = false;
             _isExistingLead = false;
+            _canViewExistingLead = false;
             _existingLeadId = null;
             _existingLeadName = null;
             _existingAssignedTo = null;
@@ -142,11 +158,14 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
               parsedDate = _formatDateTimeString(result.createdAt!);
             }
 
+            final leadId = result.leadId?.trim();
+            final hasLeadId = leadId != null && leadId.isNotEmpty;
             setState(() {
               _isCheckingPhone = false;
-              if (result.alreadyMapped && result.leadId != null && result.leadId!.isNotEmpty) {
+              if (result.alreadyMapped || hasLeadId) {
                 _isExistingLead = true;
-                _existingLeadId = result.leadId;
+                _canViewExistingLead = result.canView && hasLeadId;
+                _existingLeadId = hasLeadId ? leadId : null;
                 _existingLeadName = result.name;
                 _existingAssignedTo = result.assignedToName ?? result.assignedToInfo;
                 _existingLeadCreatedAt = parsedDate;
@@ -155,6 +174,7 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
                 }
               } else {
                 _isExistingLead = false;
+                _canViewExistingLead = false;
                 _existingLeadId = null;
                 _existingLeadName = null;
                 _existingAssignedTo = null;
@@ -162,8 +182,9 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
               }
             });
 
-            if (result.alreadyMapped && result.leadId != null && (_existingLeadCreatedAt == null || _existingLeadCreatedAt!.isEmpty)) {
-              final leadId = result.leadId!;
+            if (result.canView &&
+                hasLeadId &&
+                (_existingLeadCreatedAt == null || _existingLeadCreatedAt!.isEmpty)) {
               repo.getLeadDetails(leadId).then((detailRes) {
                 detailRes.fold(
                   (_) {},
@@ -185,6 +206,7 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
         setState(() {
           _isCheckingPhone = false;
           _isExistingLead = false;
+          _canViewExistingLead = false;
           _existingLeadId = null;
           _existingLeadName = null;
           _existingAssignedTo = null;
@@ -194,61 +216,179 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
     }
   }
 
-  void _loadCurrentUser() async {
-    final prefs = sl<SharedPreferences>();
-    _currentUserId = prefs.getString('userId');
+  void _loadCurrentUser() {
+    if (sl.isRegistered<SharedPreferences>()) {
+      _currentUserId = sl<SharedPreferences>().getString('userId');
+    }
+    final cachedOwners = DropdownCacheHelper.loadCachedOwners();
+    if (cachedOwners.isNotEmpty) {
+      _directOwners = cachedOwners;
+      if (_selectedAssignedUser == null) {
+        final currentUserList = cachedOwners
+            .where((s) => _currentUserId != null && s.userId == _currentUserId)
+            .toList();
+        _selectedAssignedUser = currentUserList.isNotEmpty
+            ? currentUserList.first.userId
+            : cachedOwners.first.userId;
+      }
+    }
     _fetchStaffDirectly();
   }
 
-  void _fetchStaffDirectly() async {
+  Future<void> _fetchStaffDirectly({bool forceRefresh = false}) async {
+    final canFetch =
+        sl.isRegistered<GetStaffUsersUseCase>() ||
+        sl.isRegistered<LeadsRepository>();
+    if (!canFetch) return;
+    if (forceRefresh && mounted) {
+      setState(() {
+        _isLoadingOwners = true;
+        _ownersFetchFailed = false;
+      });
+    } else if (_directOwners.isEmpty) {
+      _isLoadingOwners = true;
+      _ownersFetchFailed = false;
+    }
     try {
-      final useCase = sl<GetStaffUsersUseCase>();
-      final result = await useCase();
+      final Future<Either<Failure, List<StaffUser>>>? requestFuture =
+          sl.isRegistered<GetStaffUsersUseCase>()
+              ? sl<GetStaffUsersUseCase>()()
+              : (sl.isRegistered<LeadsRepository>()
+                  ? sl<LeadsRepository>().getStaffUsers()
+                  : null);
+      if (requestFuture == null) {
+        if (mounted) setState(() => _isLoadingOwners = false);
+        return;
+      }
+      final result = await requestFuture.timeout(
+        const Duration(seconds: 28),
+        onTimeout: () => const Left(ServerFailure('Connection timed out')),
+      );
+      if (!mounted) return;
       result.fold(
-        (_) {},
+        (_) {
+          setState(() {
+            _isLoadingOwners = false;
+            if (_directOwners.isEmpty) {
+              _ownersFetchFailed = true;
+            }
+          });
+        },
         (users) {
-          if (mounted && users.isNotEmpty) {
+          if (users.isNotEmpty) {
+            DropdownCacheHelper.saveCachedOwners(users);
+          }
+          setState(() {
+            _isLoadingOwners = false;
+            _ownersFetchFailed = false;
+            _directOwners = users;
+            if (users.isNotEmpty &&
+                (_selectedAssignedUser == null ||
+                    !users.any((u) => u.userId == _selectedAssignedUser))) {
+              final currentUserList = users
+                  .where((s) => _currentUserId != null && s.userId == _currentUserId)
+                  .toList();
+              _selectedAssignedUser = currentUserList.isNotEmpty
+                  ? currentUserList.first.userId
+                  : users.first.userId;
+            } else if (users.isEmpty) {
+              _selectedAssignedUser = null;
+            }
+          });
+        },
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _isLoadingOwners = false;
+          if (_directOwners.isEmpty) {
+            _ownersFetchFailed = true;
+          }
+        });
+      }
+    }
+  }
+
+  Future<void> _fetchSourcesDirectly({
+    int attempt = 0,
+    bool forceRefresh = false,
+  }) async {
+    if (!sl.isRegistered<GetLeadSourcesUseCase>()) {
+      if (mounted && _isLoadingSources) {
+        setState(() => _isLoadingSources = false);
+      }
+      return;
+    }
+    if (forceRefresh && mounted) {
+      setState(() => _isLoadingSources = true);
+    } else if (attempt == 0 && _cachedSources.isEmpty) {
+      _isLoadingSources = true;
+    }
+    try {
+      final result = await sl<GetLeadSourcesUseCase>()().timeout(
+        const Duration(seconds: 42),
+        onTimeout: () => const Left(ServerFailure('Connection timed out')),
+      );
+      if (!mounted) return;
+      bool loaded = false;
+      bool isNetworkErr = false;
+      result.fold(
+        (failure) {
+          isNetworkErr =
+              ErrorHandler.isNetworkMessage(failure.message) ||
+              ErrorHandler.isServerDownMessage(failure.message);
+        },
+        (sources) {
+          if (sources.isNotEmpty) {
+            loaded = true;
+            DropdownCacheHelper.saveCachedSources(sources);
             setState(() {
-              _cachedOwners = users;
-              if (_selectedAssignedUser == null) {
-                final currentUserList = users.where((s) => _currentUserId != null && s.userId == _currentUserId).toList();
-                if (currentUserList.isNotEmpty) {
-                  _selectedAssignedUser = currentUserList.first.userId;
-                } else {
-                  final sortedOwners = List<StaffUser>.from(users)
-                    ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-                  _selectedAssignedUser = sortedOwners.first.userId;
-                }
+              _hasFreshDirectSources = true;
+              _cachedSources = sources;
+              if (_selectedSource == null ||
+                  !sources.any((s) => s.id == _selectedSource)) {
+                _selectedSource = sources.first.id;
               }
+              _isLoadingSources = false;
             });
           }
         },
       );
-    } catch (_) {}
-  }
-
-  Future<void> _fetchSourcesDirectly({int attempt = 0}) async {
-    if (!sl.isRegistered<GetLeadSourcesUseCase>()) return;
-    try {
-      final result = await sl<GetLeadSourcesUseCase>()();
-      if (!mounted) return;
-      bool loaded = false;
-      result.fold((_) {}, (sources) {
-        if (sources.isNotEmpty) {
-          loaded = true;
-          setState(() {
-            _cachedSources = sources;
-            _selectedSource ??= sources.first.id;
-          });
-        }
-      });
-      if (!loaded && attempt < 1 && _cachedSources.isEmpty) {
+      if (!loaded &&
+          !isNetworkErr &&
+          attempt < 1 &&
+          _cachedSources.isEmpty) {
         await Future.delayed(const Duration(seconds: 1));
         if (mounted && _cachedSources.isEmpty) {
           await _fetchSourcesDirectly(attempt: attempt + 1);
+          return;
         }
       }
     } catch (_) {}
+    if (mounted && _isLoadingSources) {
+      setState(() => _isLoadingSources = false);
+    }
+  }
+
+  Future<void> _refreshDropdowns() async {
+    if (_isRefreshingDropdowns) return;
+    setState(() => _isRefreshingDropdowns = true);
+    try {
+      context
+          .read<LeadsBloc>()
+          .add(const FetchLeadSources(forceRefresh: true));
+      context
+          .read<LeadsBloc>()
+          .add(const FetchStaffUsers(forceRefresh: true));
+      await Future.wait([
+        _fetchSourcesDirectly(forceRefresh: true),
+        _fetchStaffDirectly(forceRefresh: true),
+      ]);
+    } finally {
+      if (mounted) {
+        setState(() => _isRefreshingDropdowns = false);
+      }
+    }
   }
 
   @override
@@ -304,6 +444,53 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
     }
   }
 
+  Widget _buildDropdownStatusField({
+    required String label,
+    required Widget child,
+    VoidCallback? onTap,
+  }) {
+    final box = InputDecorator(
+      decoration: InputDecoration(
+        filled: true,
+        fillColor: Colors.white,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(8),
+          borderSide: const BorderSide(color: AppColors.borderEnabled),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(8),
+          borderSide: const BorderSide(color: AppColors.borderEnabled),
+        ),
+      ),
+      child: child,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8.0, left: 4.0),
+          child: Text(
+            label,
+            style: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: AppColors.textLabel,
+            ),
+          ),
+        ),
+        if (onTap != null)
+          InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(8),
+            child: box,
+          )
+        else
+          box,
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return BlocListener<LeadsBloc, LeadsState>(
@@ -343,88 +530,58 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
                 child: BlocBuilder<LeadsBloc, LeadsState>(
                   builder: (context, state) {
                     if (state is LeadsLoaded) {
-                      if (state.owners.isNotEmpty) _cachedOwners = state.owners;
                       if (state.statuses.isNotEmpty) _cachedStatuses = state.statuses;
-                      if (state.sources.isNotEmpty) _cachedSources = state.sources;
-                    }
-
-                    List<DropdownMenuItem<String>> assignedItems = [];
-                    List<StaffUser> ownersToUse = (state is LeadsLoaded && state.owners.isNotEmpty)
-                        ? List.from(state.owners)
-                        : List.from(_cachedOwners);
-
-                    if (ownersToUse.isEmpty && _currentUserId != null) {
-                      final prefs = sl<SharedPreferences>();
-                      final userName = prefs.getString('userName') ?? 'Me';
-                      ownersToUse.add(StaffUser(userId: _currentUserId!, name: userName));
-                    }
-
-                    final canAssign = sl<PrivilegeService>().canAssignLeads();
-
-                    if (ownersToUse.isNotEmpty) {
-                      final currentUserList = ownersToUse.where((s) => _currentUserId != null && s.userId == _currentUserId).toList();
-                      
-                      // Remove duplicate user IDs and sort alphabetically
-                      final Set<String> seenIds = {};
-                      List<StaffUser> orderedOwners = ownersToUse.where((s) {
-                        if (seenIds.contains(s.userId)) return false;
-                        seenIds.add(s.userId);
-                        return true;
-                      }).toList()
-                        ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-
-                      if (!canAssign) {
-                        String ownerName = '';
-                        String ownerId = '';
-                        if (_isExistingLead && _existingAssignedTo != null && _existingAssignedTo!.trim().isNotEmpty && _existingAssignedTo!.trim().toLowerCase() != 'unassigned') {
-                          ownerName = _existingAssignedTo!.trim();
-                          final match = ownersToUse.where((s) => s.name.trim().toLowerCase() == ownerName.toLowerCase()).toList();
-                          ownerId = match.isNotEmpty ? match.first.userId : ownerName;
-                        } else if (!_isExistingLead) {
-                          if (currentUserList.isNotEmpty) {
-                            ownerId = currentUserList.first.userId;
-                            ownerName = currentUserList.first.name;
-                          } else {
-                            ownerId = _currentUserId ?? '';
-                            ownerName = sl.isRegistered<SharedPreferences>()
-                                ? (sl<SharedPreferences>().getString('userName') ?? 'Assigned Staff')
-                                : 'Assigned Staff';
-                          }
-                        } else {
-                          ownerName = _existingAssignedTo?.trim() ?? 'Unassigned';
-                          ownerId = ownerName;
-                        }
-                        final singleOwner = StaffUser(userId: ownerId, name: ownerName);
-                        orderedOwners = [singleOwner];
-                        _selectedAssignedUser = singleOwner.userId;
+                      if (state.sources.isNotEmpty && !_hasFreshDirectSources) {
+                        _cachedSources = state.sources;
                       }
+                    }
 
-                      assignedItems = orderedOwners
-                          .map((s) => DropdownMenuItem(
-                                value: s.userId,
-                                child: Text(s.name, overflow: TextOverflow.ellipsis),
-                              ))
+                    final canFetchDirectly =
+                        sl.isRegistered<GetStaffUsersUseCase>() ||
+                        sl.isRegistered<LeadsRepository>();
+                    final ownersToUse = canFetchDirectly
+                        ? _directOwners
+                        : (state is LeadsLoaded
+                            ? state.owners
+                            : const <StaffUser>[]);
+
+                    final seenIds = <String>{};
+                    final orderedOwners = ownersToUse
+                        .where((s) =>
+                            s.userId.trim().isNotEmpty && seenIds.add(s.userId))
+                        .toList();
+
+                    final canAssign = orderedOwners.length > 1 ||
+                        (orderedOwners.isNotEmpty &&
+                            sl<PrivilegeService>().canAssignLeads());
+
+                    final assignedItems = orderedOwners
+                        .map((s) => DropdownMenuItem(
+                              value: s.userId,
+                              child: Text(s.name, overflow: TextOverflow.ellipsis),
+                            ))
+                        .toList();
+
+                    if (_selectedAssignedUser != null &&
+                        !orderedOwners.any((s) => s.userId == _selectedAssignedUser)) {
+                      _selectedAssignedUser = null;
+                    }
+
+                    if (_selectedAssignedUser == null && orderedOwners.isNotEmpty) {
+                      final currentStaff = orderedOwners
+                          .where((s) => _currentUserId != null && s.userId == _currentUserId)
                           .toList();
-
-                      if (_selectedAssignedUser != null &&
-                          !orderedOwners.any((s) => s.userId == _selectedAssignedUser)) {
-                        _selectedAssignedUser = null;
-                      }
-
-                      if (_selectedAssignedUser == null && orderedOwners.isNotEmpty) {
-                        final currentStaff = orderedOwners.where((s) => _currentUserId != null && s.userId == _currentUserId).toList();
-                        final defaultUserId = currentStaff.isNotEmpty ? currentStaff.first.userId : orderedOwners.first.userId;
-                        // Use Future.microtask to avoid modifying state during build
-                        Future.microtask(() {
-                          if (mounted && _selectedAssignedUser != defaultUserId) {
-                            setState(() {
-                              _selectedAssignedUser = defaultUserId;
-                            });
-                          }
-                        });
-                        // Also set it locally for the current build to avoid null value
-                        _selectedAssignedUser = defaultUserId;
-                      }
+                      final defaultUserId = currentStaff.isNotEmpty
+                          ? currentStaff.first.userId
+                          : orderedOwners.first.userId;
+                      Future.microtask(() {
+                        if (mounted && _selectedAssignedUser != defaultUserId) {
+                          setState(() {
+                            _selectedAssignedUser = defaultUserId;
+                          });
+                        }
+                      });
+                      _selectedAssignedUser = defaultUserId;
                     }
 
                     final statusesToUse = (state is LeadsLoaded && state.statuses.isNotEmpty)
@@ -438,14 +595,29 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
                       }
                     }
 
-                    final sourcesToUse = (state is LeadsLoaded && state.sources.isNotEmpty)
-                        ? state.sources
-                        : (_cachedSources.isNotEmpty
-                            ? _cachedSources
-                            : (LeadsBloc.cachedSources ?? const <LeadSource>[]));
-                    if (_selectedSource == null && sourcesToUse.isNotEmpty) {
+                    final rawSources = _hasFreshDirectSources
+                        ? _cachedSources
+                        : ((state is LeadsLoaded && state.sources.isNotEmpty)
+                            ? state.sources
+                            : (_cachedSources.isNotEmpty
+                                ? _cachedSources
+                                : (LeadsBloc.cachedSources ??
+                                    (state is LeadsLoaded
+                                        ? LeadsBloc.extractSourcesFromLeads(state.leads)
+                                        : const <LeadSource>[]))));
+                    final seenSourceIds = <String>{};
+                    final sourcesToUse = rawSources
+                        .where((s) =>
+                            s.id.trim().isNotEmpty &&
+                            s.name.trim().isNotEmpty &&
+                            seenSourceIds.add(s.id.trim()))
+                        .toList();
+                    if (sourcesToUse.isNotEmpty &&
+                        (_selectedSource == null ||
+                            !sourcesToUse.any((s) => s.id == _selectedSource))) {
                       _selectedSource = sourcesToUse.first.id;
                     }
+                    final isSourcesLoading = _isLoadingSources && sourcesToUse.isEmpty;
 
                     return Form(
                       key: _formKey,
@@ -456,37 +628,71 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          // Header: Title, Subtitle, Close Button
+                          // Header: Title, Subtitle, Refresh & Close Buttons
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: const [
-                                  Text(
-                                    'Quick Invite',
-                                    style: TextStyle(
-                                      fontSize: 20,
-                                      fontWeight: FontWeight.bold,
-                                      color: Color(0xFF1E293B),
+                              const Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Quick Invite',
+                                      style: TextStyle(
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.bold,
+                                        color: Color(0xFF1E293B),
+                                      ),
                                     ),
+                                    SizedBox(height: 4),
+                                    Text(
+                                      'Invite a new lead',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        color: Color(0xFF64748B),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    tooltip: 'Refresh dropdowns',
+                                    icon: _isRefreshingDropdowns
+                                        ? const SizedBox(
+                                            width: 18,
+                                            height: 18,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                              color: AppColors.primary,
+                                            ),
+                                          )
+                                        : const Icon(
+                                            Icons.refresh_rounded,
+                                            color: AppColors.primary,
+                                            size: 20,
+                                          ),
+                                    onPressed: _isRefreshingDropdowns
+                                        ? null
+                                        : _refreshDropdowns,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(),
                                   ),
-                                  SizedBox(height: 4),
-                                  Text(
-                                    'Invite a new lead',
-                                    style: TextStyle(
-                                      fontSize: 13,
+                                  const SizedBox(width: 12),
+                                  IconButton(
+                                    icon: const Icon(
+                                      Icons.close,
                                       color: Color(0xFF64748B),
+                                      size: 20,
                                     ),
+                                    onPressed: () => Navigator.pop(context),
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(),
                                   ),
                                 ],
-                              ),
-                              IconButton(
-                                icon: const Icon(Icons.close, color: Color(0xFF64748B), size: 20),
-                                onPressed: () => Navigator.pop(context),
-                                padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints(),
                               ),
                             ],
                           ),
@@ -528,7 +734,7 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
                               ],
                             ),
                           ],
-                          if (_isExistingLead && _existingLeadId != null) ...[
+                          if (_isExistingLead) ...[
                             const SizedBox(height: 8),
                             Container(
                               padding: const EdgeInsets.all(12),
@@ -613,43 +819,45 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
                                       ),
                                     ],
                                   ),
-                                  const SizedBox(height: 10),
-                                  Align(
-                                    alignment: Alignment.centerRight,
-                                    child: ElevatedButton.icon(
-                                      onPressed: () {
-                                        final leadIdToOpen = _existingLeadId!;
-                                        Navigator.pop(context);
-                                        Navigator.push(
-                                          context,
-                                          MaterialPageRoute(
-                                            builder: (context) => LeadDetailsScreen(
-                                              leadId: leadIdToOpen,
+                                  if (_canViewExistingLead && _existingLeadId != null) ...[
+                                    const SizedBox(height: 10),
+                                    Align(
+                                      alignment: Alignment.centerRight,
+                                      child: ElevatedButton.icon(
+                                        onPressed: () {
+                                          final leadIdToOpen = _existingLeadId!;
+                                          Navigator.pop(context);
+                                          Navigator.push(
+                                            context,
+                                            MaterialPageRoute(
+                                              builder: (context) => LeadDetailsScreen(
+                                                leadId: leadIdToOpen,
+                                              ),
                                             ),
+                                          );
+                                        },
+                                        icon: const Icon(Icons.visibility_outlined, color: Colors.white, size: 16),
+                                        label: const Text(
+                                          'View Lead',
+                                          style: TextStyle(
+                                            color: Colors.white,
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 13,
                                           ),
-                                        );
-                                      },
-                                      icon: const Icon(Icons.visibility_outlined, color: Colors.white, size: 16),
-                                      label: const Text(
-                                        'View Lead',
-                                        style: TextStyle(
-                                          color: Colors.white,
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 13,
                                         ),
-                                      ),
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor: AppColors.primary,
-                                        elevation: 0,
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(8),
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor: AppColors.buttonPrimary,
+                                          elevation: 0,
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(8),
+                                          ),
+                                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                                          minimumSize: Size.zero,
+                                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                                         ),
-                                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                                        minimumSize: Size.zero,
-                                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                                       ),
                                     ),
-                                  ),
+                                  ],
                                 ],
                               ),
                             ),
@@ -657,29 +865,135 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
                           const SizedBox(height: 16),
 
                           // 3. Lead Source Dropdown
-                          CustomDropdownField<String>(
-                            label: 'Lead Source',
-                            hintText: 'Select Lead Source',
-                            items: sourcesToUse
-                                .map((s) => DropdownMenuItem(
-                                      value: s.id,
-                                      child: Text(s.name, overflow: TextOverflow.ellipsis),
-                                    ))
-                                .toList(),
-                            value: _selectedSource,
-                            onChanged: (val) => setState(() => _selectedSource = val),
-                          ),
+                          if (isSourcesLoading)
+                            _buildDropdownStatusField(
+                              label: 'Lead Source',
+                              child: const Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    'Loading lead sources...',
+                                    style: TextStyle(
+                                      color: AppColors.textHint,
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                  SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: AppColors.primary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )
+                          else if (sourcesToUse.isEmpty)
+                            _buildDropdownStatusField(
+                              label: 'Lead Source',
+                              onTap: () {
+                                context
+                                    .read<LeadsBloc>()
+                                    .add(const FetchLeadSources(forceRefresh: true));
+                                _fetchSourcesDirectly(forceRefresh: true);
+                              },
+                              child: const Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    'Tap to load lead sources',
+                                    style: TextStyle(
+                                      color: AppColors.textPrimary,
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                  Icon(
+                                    Icons.refresh,
+                                    size: 18,
+                                    color: AppColors.primary,
+                                  ),
+                                ],
+                              ),
+                            )
+                          else
+                            CustomDropdownField<String>(
+                              label: 'Lead Source',
+                              hintText: 'Select Lead Source',
+                              items: sourcesToUse
+                                  .map((s) => DropdownMenuItem(
+                                        value: s.id,
+                                        child: Text(s.name, overflow: TextOverflow.ellipsis),
+                                      ))
+                                  .toList(),
+                              value: _selectedSource,
+                              onChanged: (val) => setState(() => _selectedSource = val),
+                            ),
                           const SizedBox(height: 16),
 
                           // 4. Assigned To Dropdown
-                          CustomDropdownField<String>(
-                            label: 'Assigned To',
-                            hintText: 'Select Staff Member',
-                            enabled: canAssign,
-                            items: assignedItems,
-                            value: _selectedAssignedUser,
-                            onChanged: canAssign ? (val) => setState(() => _selectedAssignedUser = val) : null,
-                          ),
+                          if (_isLoadingOwners && orderedOwners.isEmpty)
+                            _buildDropdownStatusField(
+                              label: 'Assigned To',
+                              child: const Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'Loading staff...',
+                                    style: TextStyle(
+                                      color: AppColors.textHint,
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                  SizedBox(height: 6),
+                                  LinearProgressIndicator(
+                                    minHeight: 2,
+                                    color: AppColors.primary,
+                                    backgroundColor: Color(0xFFE2E8F0),
+                                  ),
+                                ],
+                              ),
+                            )
+                          else if (_ownersFetchFailed && orderedOwners.isEmpty)
+                            _buildDropdownStatusField(
+                              label: 'Assigned To',
+                              onTap: () {
+                                context
+                                    .read<LeadsBloc>()
+                                    .add(const FetchStaffUsers());
+                                _fetchStaffDirectly(forceRefresh: true);
+                              },
+                              child: const Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    'Tap to load staff',
+                                    style: TextStyle(
+                                      color: AppColors.textPrimary,
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                  Icon(
+                                    Icons.refresh,
+                                    size: 18,
+                                    color: AppColors.primary,
+                                  ),
+                                ],
+                              ),
+                            )
+                          else
+                            CustomDropdownField<String>(
+                              label: 'Assigned To',
+                              hintText: 'Select Staff Member',
+                              enabled: canAssign,
+                              items: assignedItems,
+                              value: _selectedAssignedUser,
+                              onChanged: canAssign ? (val) => setState(() => _selectedAssignedUser = val) : null,
+                            ),
 
                           const SizedBox(height: 28),
 
@@ -705,7 +1019,7 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
                                   ),
                                 ),
                               ),
-                              if (!_isExistingLead || _existingLeadId == null) ...[
+                              if (!_isExistingLead) ...[
                                 const SizedBox(width: 12),
                                 BlocBuilder<LeadsBloc, LeadsState>(
                                   builder: (context, state) {
@@ -713,7 +1027,7 @@ class _QuickInviteScreenState extends State<QuickInviteScreen> {
                                     return ElevatedButton(
                                       onPressed: isLoading ? null : _onCreate,
                                       style: ElevatedButton.styleFrom(
-                                        backgroundColor: AppColors.primary,
+                                        backgroundColor: AppColors.buttonPrimary,
                                         elevation: 0,
                                         shape: RoundedRectangleBorder(
                                           borderRadius: BorderRadius.circular(8),

@@ -8,9 +8,13 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.http.SslError
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -22,23 +26,63 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.animation.LinearInterpolator
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceError
-import android.webkit.WebResourceResponse
+import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.TextView
 
 object OAuthWebViewManager {
     private const val TAG = "OAuthWebViewManager"
+    private const val LOADER_TIMEOUT_MS = 15_000L
+    private const val PAGE_TIMEOUT_MS = 45_000L
     private var activeDialog: Dialog? = null
     private var activeActivity: Activity? = null
     private val handler = Handler(Looper.getMainLooper())
-    private const val PAGE_TIMEOUT_MS = 45_000L
+    @Volatile
+    private var isPrewarmed = false
+
+    fun prewarm(context: Context) {
+        if (isPrewarmed) return
+        isPrewarmed = true
+        try {
+            val startMs = System.currentTimeMillis()
+            WebSettings.getDefaultUserAgent(context.applicationContext)
+            CookieManager.getInstance()
+            Log.d(TAG, "WebView prewarmed in ${System.currentTimeMillis() - startMs}ms")
+        } catch (e: Exception) {
+            isPrewarmed = false
+            Log.w(TAG, "WebView prewarm skipped: ${e.message}")
+        }
+    }
+
+    fun clearCookies() {
+        val runClear = {
+            try {
+                val cm = CookieManager.getInstance()
+                cm.removeAllCookies(null)
+                cm.flush()
+                Log.d(TAG, "WebView cookies cleared")
+            } catch (e: Exception) {
+                Log.w(TAG, "Error clearing WebView cookies: ${e.message}")
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runClear()
+        } else {
+            handler.post { runClear() }
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     fun open(
@@ -49,6 +93,7 @@ object OAuthWebViewManager {
         onFailure: (code: String) -> Unit
     ) {
         activity.runOnUiThread {
+            val openStartMs = System.currentTimeMillis()
             var resultDelivered = false
             fun complete(value: String?) {
                 if (resultDelivered) return
@@ -103,7 +148,9 @@ object OAuthWebViewManager {
                 }
 
                 // Custom Orbit Loader Overlay View
-                val loadingContainer = FrameLayout(activity).apply {
+                val loadingContainer = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
                     layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
@@ -111,17 +158,89 @@ object OAuthWebViewManager {
                     setBackgroundColor(0xFFFFFFFF.toInt())
                 }
 
+                val loaderSizePx = dpToPx(activity, 128)
                 val loaderView = OrbitLoaderView(activity, 64f).apply {
+                    layoutParams = LinearLayout.LayoutParams(loaderSizePx, loaderSizePx)
+                }
+                val loaderText = TextView(activity).apply {
+                    text = "Loading secure login..."
+                    textSize = 15f
+                    setTextColor(0xFF1E293B.toInt())
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    setPadding(dpToPx(activity, 24), dpToPx(activity, 12), dpToPx(activity, 24), 0)
+                }
+                loadingContainer.addView(loaderView)
+                loadingContainer.addView(loaderText)
+
+                // Error & Retry Overlay View
+                val errorContainer = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    visibility = View.GONE
+                    setPadding(dpToPx(activity, 32), dpToPx(activity, 32), dpToPx(activity, 32), dpToPx(activity, 32))
                     layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
+                    setBackgroundColor(0xFFFFFFFF.toInt())
                 }
-                loadingContainer.addView(loaderView)
+                val errorTitle = TextView(activity).apply {
+                    text = "Unable to open login page"
+                    textSize = 18f
+                    setTextColor(0xFF0F172A.toInt())
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                }
+                val errorDetail = TextView(activity).apply {
+                    text = "Please check your internet connection and try again."
+                    textSize = 14f
+                    setTextColor(0xFF64748B.toInt())
+                    gravity = Gravity.CENTER
+                    setPadding(0, dpToPx(activity, 8), 0, dpToPx(activity, 20))
+                }
+                val retryBtn = Button(activity).apply {
+                    text = "Retry"
+                    setTextColor(Color.WHITE)
+                    textSize = 14f
+                    isAllCaps = false
+                    background = GradientDrawable().apply {
+                        setColor(0xFF6954DE.toInt())
+                        cornerRadius = dpToPx(activity, 10).toFloat()
+                    }
+                    setPadding(dpToPx(activity, 28), dpToPx(activity, 12), dpToPx(activity, 28), dpToPx(activity, 12))
+                }
+                errorContainer.addView(errorTitle)
+                errorContainer.addView(errorDetail)
+                errorContainer.addView(retryBtn)
+
+                // Always-accessible top-right Cancel pill button
+                val closeBtn = TextView(activity).apply {
+                    text = "Cancel"
+                    textSize = 13f
+                    setTextColor(0xFF475569.toInt())
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    background = GradientDrawable().apply {
+                        setColor(0xFFF1F5F9.toInt())
+                        cornerRadius = dpToPx(activity, 16).toFloat()
+                    }
+                    setPadding(dpToPx(activity, 14), dpToPx(activity, 7), dpToPx(activity, 14), dpToPx(activity, 7))
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        gravity = Gravity.TOP or Gravity.END
+                        topMargin = dpToPx(activity, 40)
+                        marginEnd = dpToPx(activity, 16)
+                    }
+                    setOnClickListener { dialog.dismiss() }
+                }
 
                 rootLayout.addView(webView)
                 rootLayout.addView(progressBar)
                 rootLayout.addView(loadingContainer)
+                rootLayout.addView(errorContainer)
+                rootLayout.addView(closeBtn)
 
                 webView.settings.apply {
                     javaScriptEnabled = true
@@ -135,36 +254,34 @@ object OAuthWebViewManager {
                     }
                 }
 
+                val mainHandler = Handler(Looper.getMainLooper())
+                var loaderTimeoutRunnable: Runnable? = null
+                var pageCommitted = false
+                var loadErrorOccurred = false
+                var renderProcessDied = false
+
                 fun hideLoader() {
-                    if (loadingContainer.visibility == View.VISIBLE) {
-                        loadingContainer.animate()
-                            .alpha(0f)
-                            .setDuration(250)
-                            .withEndAction {
-                                loadingContainer.visibility = View.GONE
-                                loaderView.stop()
-                            }
-                            .start()
-                    }
+                    loaderTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                    loaderView.stop()
+                    loadingContainer.animate().cancel()
+                    loadingContainer.alpha = 1f
+                    loadingContainer.visibility = View.GONE
+                    progressBar.visibility = View.GONE
                 }
 
                 fun showLoader() {
+                    errorContainer.visibility = View.GONE
+                    loadingContainer.animate().cancel()
                     loadingContainer.alpha = 1f
                     loadingContainer.visibility = View.VISIBLE
                     loaderView.start()
                 }
 
-                webView.webChromeClient = object : WebChromeClient() {
-                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                        super.onProgressChanged(view, newProgress)
-                        progressBar.progress = newProgress
-                        if (newProgress >= 90) {
-                            hideLoader()
-                            progressBar.visibility = View.GONE
-                        } else {
-                            progressBar.visibility = View.VISIBLE
-                        }
-                    }
+                fun showError(message: String) {
+                    loadErrorOccurred = true
+                    hideLoader()
+                    errorDetail.text = message
+                    errorContainer.visibility = View.VISIBLE
                 }
 
                 var hasIntercepted = false
@@ -173,6 +290,7 @@ object OAuthWebViewManager {
                 fun failPage(code: String) {
                     if (hasIntercepted) return
                     hasIntercepted = true
+                    loaderTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
                     pageTimeout?.let { handler.removeCallbacks(it) }
                     try {
                         dialog.dismiss()
@@ -181,6 +299,49 @@ object OAuthWebViewManager {
                     }
                 }
                 pageTimeout = Runnable { failPage("AUTH_PAGE_TIMEOUT") }
+
+                loaderTimeoutRunnable = Runnable {
+                    if (loadingContainer.visibility == View.VISIBLE && !pageCommitted) {
+                        Log.w(TAG, "Loader timeout (${LOADER_TIMEOUT_MS}ms); progress=${webView.progress}")
+                        if (webView.progress >= 35) {
+                            hideLoader()
+                        } else {
+                            showError("Taking longer than expected to reach the login server. Check your connection and tap Retry.")
+                        }
+                    }
+                }
+
+                retryBtn.setOnClickListener {
+                    if (renderProcessDied) {
+                        dialog.dismiss()
+                        return@setOnClickListener
+                    }
+                    loadErrorOccurred = false
+                    pageCommitted = false
+                    showLoader()
+                    loaderTimeoutRunnable?.let {
+                        mainHandler.removeCallbacks(it)
+                        mainHandler.postDelayed(it, LOADER_TIMEOUT_MS)
+                    }
+                    pageTimeout?.let {
+                        handler.removeCallbacks(it)
+                        handler.postDelayed(it, PAGE_TIMEOUT_MS)
+                    }
+                    webView.loadUrl(url)
+                }
+
+                webView.webChromeClient = object : WebChromeClient() {
+                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                        super.onProgressChanged(view, newProgress)
+                        progressBar.progress = newProgress
+                        if (newProgress >= 80 && !loadErrorOccurred) {
+                            pageCommitted = true
+                            hideLoader()
+                        } else if (!loadErrorOccurred) {
+                            progressBar.visibility = View.VISIBLE
+                        }
+                    }
+                }
 
                 webView.webViewClient = object : WebViewClient() {
                     private fun checkUrl(checkUrl: String?): Boolean {
@@ -196,6 +357,8 @@ object OAuthWebViewManager {
                         if (isCallback) {
                             hasIntercepted = true
                             Log.d(TAG, "OAuth callback received")
+                            loaderTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                            pageTimeout?.let { handler.removeCallbacks(it) }
                             showLoader()
                             dialog.dismiss()
                             complete(cleanCheck)
@@ -223,6 +386,14 @@ object OAuthWebViewManager {
                             handler.removeCallbacks(it)
                             handler.postDelayed(it, PAGE_TIMEOUT_MS)
                         }
+                    }
+
+                    @android.annotation.TargetApi(Build.VERSION_CODES.M)
+                    override fun onPageCommitVisible(view: WebView?, url: String?) {
+                        super.onPageCommitVisible(view, url)
+                        pageCommitted = true
+                        Log.d(TAG, "onPageCommitVisible (+${System.currentTimeMillis() - openStartMs}ms)")
+                        if (!loadErrorOccurred) hideLoader()
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
@@ -272,6 +443,7 @@ object OAuthWebViewManager {
                 }
 
                 dialog.setOnDismissListener {
+                    loaderTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
                     pageTimeout?.let { handler.removeCallbacks(it) }
                     loaderView.stop()
                     if (activeDialog === dialog) {
@@ -288,6 +460,7 @@ object OAuthWebViewManager {
                 }
 
                 dialog.show()
+                loaderTimeoutRunnable?.let { mainHandler.postDelayed(it, LOADER_TIMEOUT_MS) }
                 pageTimeout?.let { handler.postDelayed(it, PAGE_TIMEOUT_MS) }
                 webView.loadUrl(url)
             } catch (e: Exception) {
@@ -299,10 +472,24 @@ object OAuthWebViewManager {
     }
 
     fun dismiss(activity: Activity? = null) {
-        if (activity != null && activeActivity !== activity) return
-        activeDialog?.dismiss()
-        activeDialog = null
-        activeActivity = null
+        val runDismiss = {
+            if (activity == null || activeActivity === activity) {
+                try {
+                    if (activeDialog?.isShowing == true) {
+                        activeDialog?.dismiss()
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    activeDialog = null
+                    activeActivity = null
+                }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runDismiss()
+        } else {
+            handler.post { runDismiss() }
+        }
     }
 
     private fun dpToPx(activity: Activity, dp: Int): Int {

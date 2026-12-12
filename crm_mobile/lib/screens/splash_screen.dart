@@ -6,7 +6,6 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:crm_mobile/injection/injection.dart' as di;
 import 'package:crm_mobile/core/services/call_recording_service.dart';
 import 'package:crm_mobile/core/services/fcm_service.dart';
-import 'package:crm_mobile/core/theme/app_colors.dart';
 import 'package:crm_mobile/core/services/secure_token_storage.dart';
 import 'package:crm_mobile/core/services/oauth_service.dart';
 import 'package:crm_mobile/core/services/privilege_service.dart';
@@ -97,6 +96,7 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
 
     // 3. Verify user session / auth token
     bool isLoggedIn = false;
+    bool sessionExpired = false;
     try {
       if (sl.isRegistered<SecureTokenStorage>()) {
         final tokenStorage = sl<SecureTokenStorage>();
@@ -108,16 +108,49 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
         }
 
         if (token != null && token.trim().isNotEmpty) {
-          isLoggedIn = true;
-          // Run background non-blocking token refresh if expired and refresh token is available
-          tokenStorage.isTokenExpired().then((isExpired) async {
-            if (isExpired && sl.isRegistered<OAuthService>()) {
-              final rt = await tokenStorage.getRefreshToken();
-              if (rt != null && rt.isNotEmpty) {
-                await sl<OAuthService>().refreshToken();
+          final rt = await tokenStorage.getRefreshToken();
+          final hasRefreshToken = rt != null && rt.trim().isNotEmpty;
+          final isExpired = await tokenStorage.isTokenExpired(
+            buffer: hasRefreshToken ? const Duration(seconds: 30) : Duration.zero,
+          );
+
+          if (!isExpired) {
+            isLoggedIn = true;
+          } else if (hasRefreshToken && sl.isRegistered<OAuthService>()) {
+            final refreshed = await sl<OAuthService>()
+                .refreshSessionOnStartup()
+                .timeout(const Duration(seconds: 6), onTimeout: () => null);
+            if (refreshed != null && refreshed.trim().isNotEmpty) {
+              isLoggedIn = true;
+            } else {
+              final remaining = await tokenStorage.getAccessToken();
+              if (remaining == null || remaining.trim().isEmpty) {
+                isLoggedIn = false;
+                sessionExpired = true;
+                if (sl.isRegistered<SharedPreferences>()) {
+                  await sl<SharedPreferences>().remove('token');
+                  await sl<SharedPreferences>().remove('cached_privileges');
+                }
+                if (sl.isRegistered<PrivilegeService>()) {
+                  sl<PrivilegeService>().clearPrivileges();
+                }
+              } else {
+                // Offline or transient outage while refresh token exists: keep credentials intact
+                isLoggedIn = true;
               }
             }
-          }).catchError((_) {});
+          } else {
+            await tokenStorage.clearTokens();
+            if (sl.isRegistered<SharedPreferences>()) {
+              await sl<SharedPreferences>().remove('token');
+              await sl<SharedPreferences>().remove('cached_privileges');
+            }
+            if (sl.isRegistered<PrivilegeService>()) {
+              sl<PrivilegeService>().clearPrivileges();
+            }
+            isLoggedIn = false;
+            sessionExpired = true;
+          }
         }
       }
     } catch (e) {
@@ -149,13 +182,17 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
 
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(
-        builder: (context) => isLoggedIn ? const HomeScreen() : const LoginScreen(),
+        builder: (context) => isLoggedIn
+            ? const HomeScreen()
+            : LoginScreen(sessionExpired: sessionExpired),
       ),
     );
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      NavigationService.markAppReady();
-    });
+    if (isLoggedIn) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        NavigationService.markAppReady();
+      });
+    }
   }
 
   @override

@@ -5,6 +5,7 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:crm_mobile/core/network/api_constants.dart';
 import 'package:crm_mobile/core/network/api_exception.dart';
+import 'package:crm_mobile/core/network/network_log_manager.dart';
 import 'package:crm_mobile/core/services/secure_token_storage.dart';
 import 'package:crm_mobile/core/services/oauth_service.dart';
 import 'package:crm_mobile/injection/injection.dart';
@@ -144,23 +145,52 @@ class AuthInterceptor extends Interceptor {
       if (generation != null) options.extra['authSessionGeneration'] = generation;
       String? token = await _tokenStorage.getAccessToken();
 
+      final isLogoutRequest =
+          options.extra['isLogout'] == true ||
+          path.contains('/auth/logout') ||
+          path.contains('/session/logout');
       if (token != null && token.isNotEmpty) {
+        final isBackground = options.extra['isBackground'] == true;
         final isExpired = await _tokenStorage.isTokenExpired();
-        if (isExpired && _oauthService != null) {
+        if (!isLogoutRequest && isExpired && _oauthService != null) {
           final refreshToken = await _tokenStorage.getRefreshToken();
-          // Only attempt proactive refresh if we actually have a refresh token
+          // Attempt proactive refresh only if we have a refresh token.
           if (refreshToken != null && refreshToken.isNotEmpty) {
             try {
               final refreshed = await _oauthService!.refreshToken();
               if (refreshed != null && refreshed.isNotEmpty) {
                 token = refreshed;
+              } else if (!isBackground &&
+                  generation == _oauthService?.sessionGeneration &&
+                  await _tokenStorage.getAccessToken() == null) {
+                onSessionExpired();
+                return handler.reject(DioException(
+                  requestOptions: options,
+                  type: DioExceptionType.badResponse,
+                  error: ApiException(
+                    message: 'Session expired. Please log in again.',
+                    statusCode: 401,
+                  ),
+                ));
               }
             } catch (e) {
               debugPrint('AuthInterceptor: Proactive refresh error, continuing with current token: $e');
             }
+          } else if (!isBackground &&
+              await _tokenStorage.isTokenExpired(buffer: Duration.zero)) {
+            await _tokenStorage.clearTokens();
+            if (generation == _oauthService?.sessionGeneration) {
+              onSessionExpired();
+            }
+            return handler.reject(DioException(
+              requestOptions: options,
+              type: DioExceptionType.badResponse,
+              error: ApiException(
+                message: 'Session expired. Please log in again.',
+                statusCode: 401,
+              ),
+            ));
           }
-          // Do NOT aggressively clear tokens or log out here!
-          // Let the server make the final decision with the current token.
         }
 
         if (generation != _oauthService?.sessionGeneration) {
@@ -207,8 +237,11 @@ class AuthInterceptor extends Interceptor {
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) async {
     final path = err.requestOptions.path.toLowerCase();
-    final isAuthEndpoint = path.contains('/oauth2/') ||
+    final isAuthEndpoint = err.requestOptions.extra['isLogout'] == true ||
+        path.contains('/oauth2/') ||
         path.contains('/auth/login') ||
+        path.contains('/auth/logout') ||
+        path.contains('/session/logout') ||
         path.contains('/auth/verify-mail') ||
         path.contains('/auth/reset-password') ||
         path.contains('/auth/privileges') ||
@@ -286,6 +319,7 @@ class AuthInterceptor extends Interceptor {
 
           try {
             final response = await retryDio.fetch(err.requestOptions);
+            NetworkLogManager.instance.logResponse(response);
             return handler.resolve(response);
           } on DioException catch (retryErr) {
             // Only if the retried request with a fresh token STILL gives 401 is session invalid
@@ -295,36 +329,48 @@ class AuthInterceptor extends Interceptor {
               await _tokenStorage.clearTokens();
               onSessionExpired();
             }
+            NetworkLogManager.instance.logError(retryErr);
             return handler.reject(retryErr);
           } catch (retryOtherErr) {
             debugPrint('AuthInterceptor: Retry request non-dio error: $retryOtherErr');
+            NetworkLogManager.instance.logError(err);
             return handler.reject(err);
           } finally {
             retryDio.close();
           }
         }
 
-        if (sameSession() && await _tokenStorage.getAccessToken() != null) {
-          return handler.reject(DioException(
-            requestOptions: err.requestOptions,
-            error: ApiException(
-              message: 'Your session could not be renewed. Please check your connection and try again.',
-              statusCode: 503,
-            ),
-          ));
+        if (sameSession()) {
+          if (await _tokenStorage.getAccessToken() != null) {
+            final renewErr = DioException(
+              requestOptions: err.requestOptions,
+              error: ApiException(
+                message: 'Your session could not be renewed. Please check your connection and try again.',
+                statusCode: 503,
+              ),
+            );
+            NetworkLogManager.instance.logError(renewErr);
+            return handler.reject(renewErr);
+          }
+          // Permanent refresh failure already cleared tokens; ensure caller session expiry fires.
+          onSessionExpired();
+        }
+      } else {
+        // Server rejected this request with 401 and no refresh token is available to renew it.
+        await _tokenStorage.clearTokens();
+        if (sameSession()) {
+          onSessionExpired();
         }
       }
-
-      // If refresh token was present but failed, check if token is genuinely expired
-      final isExpired = await _tokenStorage.isTokenExpired();
-      if (isExpired && (refreshToken == null || refreshToken.isEmpty)) {
-        await _tokenStorage.clearTokens();
-        onSessionExpired();
-      }
     } else if (is401 && !isAuthEndpoint && !isRetry) {
-      // For requests without OAuthService, only expire session if token is truly expired
-      final isExpired = await _tokenStorage.isTokenExpired();
-      if (isExpired) {
+      // Without OAuthService, expire the session if no newer valid token was rotated in.
+      final storedToken = await _tokenStorage.getAccessToken();
+      final failedHeader = err.requestOptions.headers['Authorization']?.toString();
+      final hasNewerToken = storedToken != null &&
+          storedToken.isNotEmpty &&
+          failedHeader != 'Bearer $storedToken' &&
+          !await _tokenStorage.isTokenExpired();
+      if (!hasNewerToken) {
         await _tokenStorage.clearTokens();
         onSessionExpired();
       }

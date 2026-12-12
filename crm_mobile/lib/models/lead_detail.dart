@@ -65,6 +65,7 @@ class LeadDetail extends Equatable {
   final String? description;
   final String? ownerUserId;
   final String? ownerUserName;
+  final String? createdByName;
   final bool? isConverted;
   final DateTime? createdAt;
   final DateTime? updatedAt;
@@ -96,6 +97,7 @@ class LeadDetail extends Equatable {
     this.description,
     this.ownerUserId,
     this.ownerUserName,
+    this.createdByName,
     this.isConverted,
     this.createdAt,
     this.updatedAt,
@@ -130,6 +132,7 @@ class LeadDetail extends Equatable {
         description,
         ownerUserId,
         ownerUserName,
+        createdByName,
         isConverted,
         createdAt,
         updatedAt,
@@ -164,6 +167,7 @@ class LeadDetailModel extends LeadDetail {
     super.description,
     super.ownerUserId,
     super.ownerUserName,
+    super.createdByName,
     super.isConverted,
     super.createdAt,
     super.updatedAt,
@@ -252,6 +256,15 @@ class LeadDetailModel extends LeadDetail {
         json['call_status']?.toString() ??
         json['lastCallStatus']?.toString() ??
         json['latestCallStatus']?.toString();
+    final rawCreatedByName = (json['createdByName'] ??
+            json['created_by_name'] ??
+            (json['createdBy'] is Map
+                ? (json['createdBy']['name'] ??
+                    json['createdBy']['fullName'] ??
+                    json['createdBy']['userName'])
+                : null))
+        ?.toString()
+        .trim();
 
     return LeadDetailModel(
       id: json['id'] ?? '',
@@ -286,6 +299,9 @@ class LeadDetailModel extends LeadDetail {
       description: json['description'] ?? '',
       ownerUserId: ownerUserId,
       ownerUserName: ownerUserName,
+      createdByName: (rawCreatedByName != null && rawCreatedByName.isNotEmpty)
+          ? rawCreatedByName
+          : null,
       isConverted: json['isConverted'],
       createdAt: json['createdAt'] != null 
           ? DateTime.tryParse(json['createdAt'].toString()) 

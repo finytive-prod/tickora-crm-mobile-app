@@ -1374,6 +1374,10 @@ class AutoCallRecordingUploader {
         return;
       }
 
+      // Flush any overlay quick-add leads queued during slow/offline calls first
+      final queueFlush =
+          await CallRecordingService.flushPendingOverlayQuickInvites();
+
       final now = DateTime.now().millisecondsSinceEpoch;
 
       // 1. Check initiated / pending call from memory or SharedPreferences
@@ -1384,6 +1388,9 @@ class AutoCallRecordingUploader {
       if (pendingLeadId == null || pendingLeadId.isEmpty) {
         try {
           final prefs = await SharedPreferences.getInstance();
+          try {
+            await prefs.reload();
+          } catch (_) {}
           final savedLeadId = prefs.getString('pending_lead_call_id');
           final savedPhone = prefs.getString('pending_lead_phone');
           final savedTime = prefs.getInt('pending_lead_time') ?? 0;
@@ -1412,6 +1419,8 @@ class AutoCallRecordingUploader {
 
       if (!force &&
           !hasPendingCall &&
+          !queueFlush.flushedAny &&
+          !queueFlush.hasPending &&
           _lastPassiveSyncCompletedAt != null &&
           DateTime.now().difference(_lastPassiveSyncCompletedAt!) <
               _passiveSyncCooldown &&

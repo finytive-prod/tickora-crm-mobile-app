@@ -575,7 +575,7 @@ class _AddStaffBottomSheetState extends State<AddStaffBottomSheet> {
                           ElevatedButton(
                             onPressed: _isSubmitting ? null : _handleSave,
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: AppColors.primary,
+                              backgroundColor: AppColors.buttonPrimary,
                               foregroundColor: Colors.white,
                               elevation: 0,
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),

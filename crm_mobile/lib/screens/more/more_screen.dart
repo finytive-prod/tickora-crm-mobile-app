@@ -1,3 +1,4 @@
+import 'package:crm_mobile/blocs/leads_bloc.dart';
 import 'package:crm_mobile/screens/dashboard/dashboard_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -16,10 +17,13 @@ import 'package:crm_mobile/screens/profile/profile_screen.dart';
 import 'package:crm_mobile/widgets/call_log_icon.dart';
 import 'package:crm_mobile/screens/more/block_numbers_screen.dart';
 import 'package:crm_mobile/screens/more/logs_screen.dart';
+import 'package:crm_mobile/screens/more/permissions_screen.dart';
 import 'package:crm_mobile/screens/calls/calls_screen.dart';
 import 'package:crm_mobile/screens/leads/leads_screen.dart';
 import 'package:crm_mobile/screens/followups/followups_screen.dart';
 import 'package:crm_mobile/screens/calendar/calendar_screen.dart';
+import 'package:crm_mobile/screens/notifications/notifications_screen.dart';
+import 'package:crm_mobile/core/utils/dropdown_cache_helper.dart';
 import 'package:crm_mobile/core/utils/navigation_service.dart';
 
 class MoreScreen extends StatefulWidget {
@@ -50,11 +54,14 @@ class _MoreScreenState extends State<MoreScreen> {
 
   @override
   void dispose() {
-    sl<PrivilegeService>().removeListener(_onPrivilegesChanged);
+    if (sl.isRegistered<PrivilegeService>()) {
+      sl<PrivilegeService>().removeListener(_onPrivilegesChanged);
+    }
     super.dispose();
   }
 
   void _checkAndRefreshPrivileges() async {
+    if (NavigationService.isLoginScreenActive) return;
     final priv = sl<PrivilegeService>();
     if (priv.privileges.isEmpty) {
       await priv.fetchPrivileges();
@@ -74,7 +81,9 @@ class _MoreScreenState extends State<MoreScreen> {
 
     final hasCachedUser =
         _userName != 'User' && _userEmail.isNotEmpty && _userRole.isNotEmpty;
-    if (!hasCachedUser && sl.isRegistered<LoginRepository>()) {
+    if (!NavigationService.isLoginScreenActive &&
+        !hasCachedUser &&
+        sl.isRegistered<LoginRepository>()) {
       sl<LoginRepository>().getProfile().then((res) {
         res.fold((_) {}, (profile) {
           if (mounted) {
@@ -130,19 +139,20 @@ class _MoreScreenState extends State<MoreScreen> {
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primary,
+                backgroundColor: AppColors.buttonPrimary,
                 foregroundColor: Colors.white,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(8),
                 ),
               ),
               onPressed: () async {
+                final navigator = Navigator.of(context, rootNavigator: true);
                 Navigator.of(dialogContext).pop();
                 NavigationService.isAppReady = false;
                 NavigationService.isLoginScreenActive = true;
                 // Keep sign-in unavailable until every old-session cleanup has finished.
                 showDialog<void>(
-                  context: context,
+                  context: navigator.context,
                   barrierDismissible: false,
                   builder: (_) => const PopScope(
                     canPop: false,
@@ -163,13 +173,17 @@ class _MoreScreenState extends State<MoreScreen> {
                   } catch (_) {}
 
                   if (sl.isRegistered<PrivilegeService>()) sl<PrivilegeService>().clearPrivileges();
+                  LeadsBloc.clearCache();
+                  await DropdownCacheHelper.clear();
                   try {
                     await FcmService.instance.deleteToken().timeout(const Duration(seconds: 5));
                   } catch (_) {}
                 } finally {
-                  if (context.mounted) {
-                    Navigator.of(context, rootNavigator: true).pop();
-                    Navigator.of(context).pushAndRemoveUntil(
+                  final targetNav = navigator.mounted
+                      ? navigator
+                      : NavigationService.navigatorKey.currentState;
+                  if (targetNav != null && targetNav.mounted) {
+                    targetNav.pushAndRemoveUntil(
                       MaterialPageRoute(builder: (_) => const LoginScreen()),
                       (_) => false,
                     );
@@ -261,7 +275,7 @@ class _MoreScreenState extends State<MoreScreen> {
                       height: 50,
                       child: ElevatedButton(
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.primary,
+                          backgroundColor: AppColors.buttonPrimary,
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                           elevation: 2,
                         ),
@@ -498,16 +512,15 @@ class _MoreScreenState extends State<MoreScreen> {
                       );
                     },
                   ),
-                if (priv.hasPrivilege('CALL_READ'))
-                  _buildMenuItem(
-                    customIcon: const CallLogIcon(
-                      color: AppColors.textPrimary,
-                      size: 22,
-                    ),
-                    title: 'Call logs',
-                    brandColor: brandColor,
-                    onTap: () => _changeTab(context, 'Call Logs'),
+                _buildMenuItem(
+                  customIcon: const CallLogIcon(
+                    color: AppColors.textPrimary,
+                    size: 22,
                   ),
+                  title: 'Call logs',
+                  brandColor: brandColor,
+                  onTap: () => _changeTab(context, 'Call Logs'),
+                ),
                 if (priv.hasPrivilege('LEAD_READ')) ...[
                   _buildMenuItem(
                     icon: Icons.person_add_alt_1_outlined,
@@ -594,8 +607,7 @@ class _MoreScreenState extends State<MoreScreen> {
                   // ),
 
                 
-                if (priv.isAdminOrSuperAdmin() ||
-                    priv.hasPrivilege('SETTINGS_READ') ||
+                if (priv.hasPrivilege('SETTINGS_READ') ||
                     priv.hasPrivilege('LEAD_CUSTOM_FIELDS_READ') ||
                     priv.hasPrivilege('LEAD_CUSTOM_FORM_READ') ||
                     priv.hasPrivilege('CUSTOM_FIELDS_READ') ||
@@ -635,6 +647,19 @@ class _MoreScreenState extends State<MoreScreen> {
                     },
                   ),
                 _buildMenuItem(
+                  icon: Icons.notifications_outlined,
+                  title: 'Notifications',
+                  brandColor: brandColor,
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const NotificationsScreen(),
+                      ),
+                    );
+                  },
+                ),
+                _buildMenuItem(
                   icon: Icons.person_outline,
                   title: 'My Profile',
                   brandColor: brandColor,
@@ -646,6 +671,19 @@ class _MoreScreenState extends State<MoreScreen> {
                       ),
                     );
                     _loadUserData();
+                  },
+                ),
+                _buildMenuItem(
+                  icon: Icons.verified_user_outlined,
+                  title: 'Permissions',
+                  brandColor: brandColor,
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const PermissionsScreen(),
+                      ),
+                    );
                   },
                 ),
                 _buildMenuItem(

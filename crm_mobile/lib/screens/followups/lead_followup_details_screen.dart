@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:crm_mobile/core/network/error_handler.dart';
 import 'package:crm_mobile/core/theme/app_colors.dart';
+import 'package:crm_mobile/widgets/poor_internet_widget.dart';
+import 'package:crm_mobile/widgets/server_error_503_widget.dart';
 import 'package:crm_mobile/models/follow_up.dart';
 import 'package:crm_mobile/models/lead_detail.dart';
 import 'package:crm_mobile/blocs/followups_bloc.dart';
@@ -170,6 +173,19 @@ class _LeadFollowUpDetailsViewState extends State<LeadFollowUpDetailsView> {
           if (state is LeadFollowUpsLoading) {
             return const Center(child: SpinningLogo(size: 60));
           } else if (state is LeadFollowUpsError) {
+            if (ErrorHandler.isServerDownMessage(state.message)) {
+              return ServerError503Widget(
+                onRetry: () => context.read<FollowUpsBloc>().add(
+                  FetchLeadFollowUps(widget.leadId),
+                ),
+              );
+            } else if (ErrorHandler.isNetworkMessage(state.message)) {
+              return PoorInternetWidget(
+                onRetry: () => context.read<FollowUpsBloc>().add(
+                  FetchLeadFollowUps(widget.leadId),
+                ),
+              );
+            }
             return Center(
               child: Padding(
                 padding: const EdgeInsets.all(24.0),
@@ -189,7 +205,7 @@ class _LeadFollowUpDetailsViewState extends State<LeadFollowUpDetailsView> {
                       icon: const Icon(Icons.arrow_back, size: 18),
                       label: const Text('Go Back'),
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.primary,
+                        backgroundColor: AppColors.buttonPrimary,
                         foregroundColor: Colors.white,
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
@@ -856,7 +872,7 @@ class _LeadFollowUpDetailsViewState extends State<LeadFollowUpDetailsView> {
                           icon: const Icon(Icons.add, size: 16, color: Colors.white),
                           label: const Text('Add Follow Up', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.primary,
+                            backgroundColor: AppColors.buttonPrimary,
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                             padding: const EdgeInsets.symmetric(vertical: 10),
                           ),

@@ -127,7 +127,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       height: 50,
                       child: ElevatedButton(
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.primary,
+                          backgroundColor: AppColors.buttonPrimary,
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                           elevation: 2,
                         ),
@@ -233,7 +233,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ),
                         const SizedBox(height: 20),
                         ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
+                          style: ElevatedButton.styleFrom(backgroundColor: AppColors.buttonPrimary),
                           onPressed: _fetchProfile,
                           icon: const Icon(Icons.refresh, color: Colors.white),
                           label: const Text('Retry', style: TextStyle(color: Colors.white)),

@@ -77,7 +77,7 @@ class _NetworkLogsScreenState extends State<NetworkLogsScreen>
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
+              backgroundColor: AppColors.buttonPrimary,
               foregroundColor: Colors.white,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
             ),
@@ -878,7 +878,7 @@ class _LogDetailModalState extends State<_LogDetailModal> with SingleTickerProvi
           icon: const Icon(Icons.copy, size: 16),
           label: const Text('Copy cURL Command'),
           style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.primary,
+            backgroundColor: AppColors.buttonPrimary,
             foregroundColor: Colors.white,
             padding: const EdgeInsets.symmetric(vertical: 12),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),

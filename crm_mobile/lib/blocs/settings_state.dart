@@ -59,6 +59,8 @@ class LeadSourcesLoaded extends SettingsState {
 
 class LeadSourceCreated extends SettingsState {}
 
+class LeadSourceUpdated extends SettingsState {}
+
 class LeadSourceDeleted extends SettingsState {}
 
 class PermissionModulesLoaded extends SettingsState {
