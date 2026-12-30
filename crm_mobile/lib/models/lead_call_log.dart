@@ -201,6 +201,7 @@ class LeadCallLog extends Equatable {
   final String fromNumber;
   final String toNumber;
   final String duration;
+  final String audioDuration;
   final String callDate;
   final String callStatus;
   final String createdAt;
@@ -214,6 +215,7 @@ class LeadCallLog extends Equatable {
     required this.fromNumber,
     required this.toNumber,
     required this.duration,
+    this.audioDuration = '',
     required this.callDate,
     required this.callStatus,
     required this.createdAt,
@@ -229,6 +231,7 @@ class LeadCallLog extends Equatable {
       fromNumber: json['fromNumber']?.toString() ?? json['from_number']?.toString() ?? json['from']?.toString() ?? json['callerNumber']?.toString() ?? json['caller_number']?.toString() ?? json['caller']?.toString() ?? '',
       toNumber: json['toNumber']?.toString() ?? json['to_number']?.toString() ?? json['to']?.toString() ?? json['receiverNumber']?.toString() ?? json['receiver_number']?.toString() ?? json['receiver']?.toString() ?? '',
       duration: json['duration']?.toString() ?? json['durationFormatted']?.toString() ?? json['durationSeconds']?.toString() ?? json['duration_seconds']?.toString() ?? '',
+      audioDuration: json['audioDuration']?.toString() ?? json['audio_duration']?.toString() ?? '',
       callDate: json['callDate']?.toString() ?? json['call_date']?.toString() ?? json['date']?.toString() ?? '',
       callStatus: json['callStatus']?.toString() ?? json['status']?.toString() ?? json['call_status']?.toString() ?? json['callState']?.toString() ?? json['state']?.toString() ?? '',
       createdAt: json['createdAt']?.toString() ?? json['created_at']?.toString() ?? '',
@@ -245,6 +248,7 @@ class LeadCallLog extends Equatable {
       'fromNumber': fromNumber,
       'toNumber': toNumber,
       'duration': duration,
+      'audioDuration': audioDuration,
       'callDate': callDate,
       'callStatus': callStatus,
       'createdAt': createdAt,
@@ -261,6 +265,7 @@ class LeadCallLog extends Equatable {
         fromNumber,
         toNumber,
         duration,
+        audioDuration,
         callDate,
         callStatus,
         createdAt,

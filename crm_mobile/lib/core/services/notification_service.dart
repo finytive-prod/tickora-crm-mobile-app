@@ -147,12 +147,43 @@ class NotificationService extends ValueNotifier<List<AppNotification>> {
 
   static final NotificationService instance = NotificationService._();
   static const String _storageKey = 'tickora_notifications_cache_v1';
+  static const String soundEnabledKey = 'notification_sound_enabled';
 
   final FlutterTts _tts = FlutterTts();
   bool _ttsInitialized = false;
+  bool _soundEnabled = true;
   DateTime? _lastSelfLeadCreatedAt;
   String? _cachedUserId;
   int _fetchGeneration = 0;
+
+  bool get isSoundEnabled => _soundEnabled;
+
+  Future<bool> isNotificationSoundEnabled() async {
+    try {
+      final prefs = await _getPrefs();
+      if (prefs == null) return _soundEnabled;
+      // Reload when running outside the main DI isolate (e.g., FCM background handler)
+      // so changes made in the UI isolate are reflected immediately.
+      if (!sl.isRegistered<SharedPreferences>()) {
+        await prefs.reload();
+      }
+      _soundEnabled = prefs.getBool(soundEnabledKey) ?? true;
+    } catch (_) {}
+    return _soundEnabled;
+  }
+
+  Future<void> setNotificationSoundEnabled(bool enabled) async {
+    _soundEnabled = enabled;
+    try {
+      final prefs = await _getPrefs();
+      await prefs?.setBool(soundEnabledKey, enabled);
+    } catch (_) {}
+    if (!enabled) {
+      try {
+        await _tts.stop();
+      } catch (_) {}
+    }
+  }
 
   bool get isRecentSelfLeadCreated =>
       _lastSelfLeadCreatedAt != null &&
@@ -927,6 +958,8 @@ class NotificationService extends ValueNotifier<List<AppNotification>> {
   Future<void> speakNotificationTitle(String title) async {
     try {
       if (title.trim().isEmpty) return;
+      final soundOn = await isNotificationSoundEnabled();
+      if (!soundOn) return;
       await _initTts();
       await _tts.stop();
       await _tts.setSpeechRate(0.38);
@@ -1068,6 +1101,7 @@ class NotificationService extends ValueNotifier<List<AppNotification>> {
       final prefs = await _getPrefs();
       if (prefs == null) return;
       _cachedUserId ??= prefs.getString('userId');
+      _soundEnabled = prefs.getBool(soundEnabledKey) ?? true;
       final rawJson = prefs.getString(_storageKey);
       if (rawJson != null &&
           rawJson.isNotEmpty &&
@@ -1134,7 +1168,8 @@ class NotificationService extends ValueNotifier<List<AppNotification>> {
     await _saveNotifications();
 
     final isSelfLead = isSelfAddLeadNotification(title: title, body: body, data: data);
-    if (speakTitle && !isSelfLead) {
+    final soundOn = await isNotificationSoundEnabled();
+    if (soundOn && speakTitle && !isSelfLead) {
       await speakNotificationTitle(title);
     }
   }

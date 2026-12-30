@@ -13,6 +13,7 @@ import 'package:crm_mobile/blocs/leads_bloc.dart';
 import 'package:crm_mobile/core/network/api_client.dart';
 import 'package:crm_mobile/core/network/api_constants.dart';
 import 'package:crm_mobile/core/network/api_exception.dart';
+import 'package:crm_mobile/core/network/interceptors/logger_interceptor.dart';
 import 'package:crm_mobile/core/services/privilege_service.dart';
 import 'package:crm_mobile/core/services/secure_token_storage.dart';
 import 'package:crm_mobile/core/utils/dropdown_cache_helper.dart';
@@ -27,6 +28,7 @@ class OAuthService with WidgetsBindingObserver {
   final Dio _dio;
   final AppLinks _appLinks;
   final Duration _authorizationTimeout;
+  final Duration _refreshTimeout;
   final Future<bool> Function(Uri)? _browserLauncher;
   final bool _preferSystemBrowser;
   final Duration _browserReturnGrace;
@@ -67,6 +69,7 @@ class OAuthService with WidgetsBindingObserver {
     Dio? dio,
     AppLinks? appLinks,
     Duration authorizationTimeout = const Duration(minutes: 5),
+    Duration refreshTimeout = const Duration(seconds: 30),
     Future<bool> Function(Uri)? browserLauncher,
     bool? preferSystemBrowser,
     Duration browserReturnGrace = const Duration(seconds: 2),
@@ -83,11 +86,15 @@ class OAuthService with WidgetsBindingObserver {
             ),
         _appLinks = appLinks ?? AppLinks(),
         _authorizationTimeout = authorizationTimeout,
+        _refreshTimeout = refreshTimeout,
         _browserLauncher = browserLauncher,
         _preferSystemBrowser = preferSystemBrowser ?? (kIsWeb || defaultTargetPlatform != TargetPlatform.android),
         _browserReturnGrace = browserReturnGrace,
         _onSessionExpired = onSessionExpired,
         _hasCustomDio = dio != null {
+    if (dio == null && sl.isRegistered<LoggerInterceptor>()) {
+      _dio.interceptors.add(sl<LoggerInterceptor>());
+    }
     WidgetsBinding.instance.addObserver(this);
     _initializeDeepLinkListener();
   }
@@ -1249,8 +1256,10 @@ class OAuthService with WidgetsBindingObserver {
       }
       final tokenUrl = ApiUrl.oauthTokenUrl;
 
+      final cancellation = CancelToken();
       final response = await _dio.post(
         tokenUrl,
+        cancelToken: cancellation,
         data: {
           'grant_type': 'refresh_token',
           'client_id': ApiUrl.oauthClientId,
@@ -1262,7 +1271,10 @@ class OAuthService with WidgetsBindingObserver {
             'Accept': 'application/json',
           },
         ),
-      );
+      ).timeout(_refreshTimeout, onTimeout: () {
+        cancellation.cancel('Session renewal timed out.');
+        throw TimeoutException('Session renewal timed out.', _refreshTimeout);
+      });
 
       final body = response.data;
       if (body == null || (body is! Map<String, dynamic> && body is! Map)) {
@@ -1306,7 +1318,6 @@ class OAuthService with WidgetsBindingObserver {
       return tokenResponse.accessToken;
     } catch (e) {
       debugPrint('OAuth: Token refresh failed: $e');
-      flight.complete(null);
       if (generation != _sessionGeneration) return null;
 
       // Only clear tokens and force logout if the server explicitly confirmed
@@ -1314,13 +1325,17 @@ class OAuthService with WidgetsBindingObserver {
       // Network timeouts, offline state, or 5xx server errors must NOT log the user out!
       if (isPermanentRefreshError(e)) {
         stopSessionMonitor();
-        await _tokenStorage.clearTokens();
-        if (notifySessionExpired) {
+        await _serializeSessionMutation(() async {
+          if (generation == _sessionGeneration) await _tokenStorage.clearTokens();
+        });
+        if (generation == _sessionGeneration && notifySessionExpired) {
           (_onSessionExpired ?? NavigationService.handleSessionExpired).call();
         }
       }
       return null;
     } finally {
+      // Release every waiter even when storage or session cleanup throws.
+      if (!flight.isCompleted) flight.complete(null);
       _inFlightRefresh = null;
     }
   }

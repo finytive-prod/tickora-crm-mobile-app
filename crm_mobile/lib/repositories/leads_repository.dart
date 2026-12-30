@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:audioplayers/audioplayers.dart';
 import 'package:crm_mobile/core/network/api_constants.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -96,8 +97,9 @@ abstract class LeadsRepository {
   });
   Future<Either<Failure, void>> updateLeadStatusInPipeline(
     String leadId,
-    String statusId,
-  );
+    String statusId, {
+    String? branchId,
+  });
   Future<Either<Failure, DialpadLeadSearchResult>> searchLeadByNumber(
     String phoneNumber,
   );
@@ -1254,7 +1256,13 @@ class LeadsRepositoryImpl implements LeadsRepository {
         return (int.tryParse(trimmed) ?? 0).toString();
       }
 
-      final formattedDuration = sanitizeDuration(effDuration);
+      final hasAudioFile = filePath != null &&
+          filePath.isNotEmpty &&
+          await File(filePath).exists();
+      final audioDurationSec =
+          hasAudioFile ? await _getAudioDurationSeconds(filePath) : null;
+      final formattedDuration =
+          audioDurationSec?.toString() ?? sanitizeDuration(effDuration);
 
       String effectiveBound = 'OUT';
       if (effBound != null && effBound.trim().isNotEmpty) {
@@ -1377,6 +1385,21 @@ class LeadsRepositoryImpl implements LeadsRepository {
       return Left(ServerFailure(msg));
     } on Exception catch (e) {
       return Left(ErrorHandler.mapExceptionToFailure(e));
+    }
+  }
+
+  Future<int?> _getAudioDurationSeconds(String filePath) async {
+    final player = AudioPlayer();
+    try {
+      await player.setSourceDeviceFile(filePath);
+      final d = await player.getDuration().timeout(const Duration(seconds: 5));
+      if (d == null || d.inMilliseconds <= 0) return null;
+      final secs = (d.inMilliseconds / 1000).round();
+      return secs > 0 ? secs : 1;
+    } catch (_) {
+      return null;
+    } finally {
+      await player.dispose();
     }
   }
 
@@ -1506,14 +1529,18 @@ class LeadsRepositoryImpl implements LeadsRepository {
   @override
   Future<Either<Failure, void>> updateLeadStatusInPipeline(
     String leadId,
-    String statusId,
-  ) async {
+    String statusId, {
+    String? branchId,
+  }) async {
     final leadsBaseUrl = _leadsBaseUrl;
 
     try {
       final res = await apiClient.put(
         '$leadsBaseUrl/leads/$leadId/status',
-        data: {'statusId': statusId},
+        data: {
+          'statusId': statusId,
+          if (branchId != null) 'branchId': branchId,
+        },
       );
       final body = res.data;
       if (body != null) {
@@ -1529,7 +1556,10 @@ class LeadsRepositoryImpl implements LeadsRepository {
       if (e.response?.statusCode == 404) {
         try {
           final formData = FormData();
-          final leadJson = jsonEncode({'statusId': statusId});
+          final leadJson = jsonEncode({
+            'statusId': statusId,
+            if (branchId != null) 'branchId': branchId,
+          });
           formData.files.add(
             MapEntry(
               'lead',

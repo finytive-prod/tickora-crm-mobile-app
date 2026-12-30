@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:crm_mobile/core/theme/app_colors.dart';
 import 'package:crm_mobile/core/services/privilege_service.dart';
 import 'package:crm_mobile/core/services/fcm_service.dart';
+import 'package:crm_mobile/core/services/notification_service.dart';
 import 'package:crm_mobile/injection/injection.dart';
 import 'package:crm_mobile/screens/auth/login_screen.dart';
 import 'package:crm_mobile/screens/home_screen.dart';
@@ -16,6 +17,7 @@ import 'package:crm_mobile/repositories/login_repository.dart';
 import 'package:crm_mobile/screens/profile/profile_screen.dart';
 import 'package:crm_mobile/widgets/call_log_icon.dart';
 import 'package:crm_mobile/screens/more/block_numbers_screen.dart';
+import 'package:crm_mobile/screens/more/landing_pages_screen.dart';
 import 'package:crm_mobile/screens/more/logs_screen.dart';
 import 'package:crm_mobile/screens/more/permissions_screen.dart';
 import 'package:crm_mobile/screens/calls/calls_screen.dart';
@@ -37,13 +39,32 @@ class _MoreScreenState extends State<MoreScreen> {
   String _userName = 'User';
   String _userEmail = '';
   String _userRole = '';
+  bool _notificationSoundEnabled = true;
 
   @override
   void initState() {
     super.initState();
     _loadUserData();
+    _loadNotificationSoundSetting();
     sl<PrivilegeService>().addListener(_onPrivilegesChanged);
     _checkAndRefreshPrivileges();
+  }
+
+  Future<void> _loadNotificationSoundSetting() async {
+    final enabled = await NotificationService.instance.isNotificationSoundEnabled();
+    if (mounted) {
+      setState(() {
+        _notificationSoundEnabled = enabled;
+      });
+    }
+  }
+
+  Future<void> _toggleNotificationSound(bool value) async {
+    setState(() {
+      _notificationSoundEnabled = value;
+    });
+    await NotificationService.instance.setNotificationSoundEnabled(value);
+    await FcmService.instance.updateSoundPresentation(value);
   }
 
   void _onPrivilegesChanged() {
@@ -647,6 +668,19 @@ class _MoreScreenState extends State<MoreScreen> {
                     },
                   ),
                 _buildMenuItem(
+                  icon: Icons.web_outlined,
+                  title: 'Landing Page',
+                  brandColor: brandColor,
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const LandingPagesScreen(),
+                      ),
+                    );
+                  },
+                ),
+                _buildMenuItem(
                   icon: Icons.notifications_outlined,
                   title: 'Notifications',
                   brandColor: brandColor,
@@ -658,6 +692,14 @@ class _MoreScreenState extends State<MoreScreen> {
                       ),
                     );
                   },
+                ),
+                _buildToggleMenuItem(
+                  icon: _notificationSoundEnabled
+                      ? Icons.volume_up_outlined
+                      : Icons.volume_off_outlined,
+                  title: 'Notification Sound',
+                  value: _notificationSoundEnabled,
+                  onChanged: _toggleNotificationSound,
                 ),
                 _buildMenuItem(
                   icon: Icons.person_outline,
@@ -710,6 +752,41 @@ class _MoreScreenState extends State<MoreScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildToggleMenuItem({
+    required IconData icon,
+    required String title,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+  }) {
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+      decoration: BoxDecoration(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: ListTile(
+        leading: Icon(icon, color: AppColors.textPrimary, size: 22),
+        title: Text(
+          title,
+          style: const TextStyle(
+            color: AppColors.textPrimary,
+            fontWeight: FontWeight.normal,
+            fontSize: 15,
+          ),
+        ),
+        trailing: Switch(
+          value: value,
+          activeThumbColor: Colors.white,
+          activeTrackColor: AppColors.primary,
+          onChanged: onChanged,
+        ),
+        onTap: () => onChanged(!value),
+        dense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
       ),
     );
   }

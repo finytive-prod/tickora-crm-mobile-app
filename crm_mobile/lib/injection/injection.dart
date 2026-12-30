@@ -33,6 +33,7 @@ import 'package:crm_mobile/blocs/dashboard_bloc.dart';
 import 'package:crm_mobile/repositories/settings_repository.dart';
 import 'package:crm_mobile/repositories/calendar_repository.dart';
 import 'package:crm_mobile/repositories/staff_personal_numbers_repository.dart';
+import 'package:crm_mobile/repositories/landing_pages_repository.dart';
 
 // Usecase Imports
 import 'package:crm_mobile/usecases/login_usecase.dart';
@@ -324,5 +325,9 @@ Future<void> init() async {
 
   sl.registerLazySingleton<StaffPersonalNumbersRepository>(
     () => StaffPersonalNumbersRepositoryImpl(apiClient: sl()),
+  );
+
+  sl.registerLazySingleton<LandingPagesRepository>(
+    () => LandingPagesRepositoryImpl(apiClient: sl()),
   );
 }
