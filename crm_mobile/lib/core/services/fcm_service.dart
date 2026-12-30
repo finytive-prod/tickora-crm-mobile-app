@@ -17,36 +17,37 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   WidgetsFlutterBinding.ensureInitialized();
   try {
     final notification = message.notification;
-    final data = message.data;
+    final data = FcmService.normalizeFcmData(message.data);
 
-    final title = notification?.title ??
-        data['title']?.toString() ??
-        data['name']?.toString() ??
-        data['subject']?.toString() ??
-        data['header']?.toString() ??
-        'New Notification';
+    final rawTitle = FcmService.extractTitle(notification, data);
+    final body = FcmService.extractBody(notification, data);
 
-    final body = notification?.body ??
-        data['body']?.toString() ??
-        data['message']?.toString() ??
-        data['content']?.toString() ??
-        data['description']?.toString() ??
-        data['text']?.toString() ??
-        '';
-
-    if (title.isNotEmpty || body.isNotEmpty) {
-      final isSelfAdd = NotificationService.isSelfAddLeadNotification(
-        title: title,
-        body: body,
-        data: data,
+    if (rawTitle.isEmpty && body.isEmpty) {
+      debugPrint(
+        'FCM background: skipping empty/silent message '
+        '(id=${message.messageId}, dataKeys=${data.keys.toList()})',
       );
-      await NotificationService.instance.addNotificationAsync(
-        title: title,
-        body: body,
-        data: data,
-        speakTitle: !isSelfAdd,
-      );
+      return;
     }
+
+    final displayTitle = rawTitle.isNotEmpty ? rawTitle : 'Tickora CRM';
+    final isSelfAdd = NotificationService.isSelfAddLeadNotification(
+      title: displayTitle,
+      body: body,
+      data: data,
+    );
+    final soundEnabled =
+        await NotificationService.instance.isNotificationSoundEnabled();
+
+    await NotificationService.instance.addNotificationAsync(
+      title: displayTitle,
+      body: body,
+      type: data['type']?.toString() ??
+          data['notificationType']?.toString() ??
+          data['referenceType']?.toString(),
+      data: data,
+      speakTitle: soundEnabled && !isSelfAdd && rawTitle.isNotEmpty,
+    );
   } catch (e) {
     debugPrint('Error handling background FCM message: $e');
   }
@@ -76,6 +77,18 @@ class FcmService {
     importance: Importance.max,
     showBadge: true,
     playSound: true,
+  );
+
+  /// Notification channel used when the user disables notification sound.
+  /// Preserves banner importance and vibration while muting only the sound.
+  static const AndroidNotificationChannel _noSoundChannel = AndroidNotificationChannel(
+    'tickora_crm_notifications_no_sound',
+    'Tickora CRM Notifications (No Sound)',
+    description: 'Notifications from Tickora CRM without sound',
+    importance: Importance.max,
+    showBadge: true,
+    playSound: false,
+    enableVibration: true,
   );
 
   /// Silent notification channel for self-created actions (no sound or vibration).
@@ -133,11 +146,8 @@ class FcmService {
       );
 
       // Explicitly set foreground notification presentation options
-      await _messaging.setForegroundNotificationPresentationOptions(
-        alert: true,
-        badge: true,
-        sound: true,
-      );
+      final soundEnabled = await NotificationService.instance.isNotificationSoundEnabled();
+      await updateSoundPresentation(soundEnabled);
 
       if (sl.isRegistered<Logger>()) {
         sl<Logger>().i('FCM permission status: ${settings.authorizationStatus}');
@@ -288,6 +298,7 @@ class FcmService {
             AndroidFlutterLocalNotificationsPlugin>();
 
     await androidPlugin?.createNotificationChannel(_channel);
+    await androidPlugin?.createNotificationChannel(_noSoundChannel);
     await androidPlugin?.createNotificationChannel(_silentChannel);
 
     // Request Android 13+ runtime notification permissions
@@ -313,7 +324,45 @@ class FcmService {
   // Foreground message handling
   // ---------------------------------------------------------------------------
 
-  Map<String, dynamic> _normalizeFcmData(Map<String, dynamic> rawData) {
+  static String _firstNonEmpty(Iterable<dynamic> candidates) {
+    for (final candidate in candidates) {
+      final value = candidate?.toString().trim() ?? '';
+      if (value.isNotEmpty && value.toLowerCase() != 'null') {
+        return value;
+      }
+    }
+    return '';
+  }
+
+  static String extractTitle(
+    RemoteNotification? notification,
+    Map<String, dynamic> data,
+  ) {
+    return _firstNonEmpty([
+      notification?.title,
+      data['title'],
+      data['notificationTitle'],
+      data['name'],
+      data['subject'],
+      data['header'],
+    ]);
+  }
+
+  static String extractBody(
+    RemoteNotification? notification,
+    Map<String, dynamic> data,
+  ) {
+    return _firstNonEmpty([
+      notification?.body,
+      data['body'],
+      data['message'],
+      data['content'],
+      data['description'],
+      data['text'],
+    ]);
+  }
+
+  static Map<String, dynamic> normalizeFcmData(Map<String, dynamic> rawData) {
     final payloadData = Map<String, dynamic>.from(rawData);
     for (final nestedKey in const ['data', 'payload', 'metadata', 'extra']) {
       final rawNested = payloadData[nestedKey];
@@ -335,78 +384,94 @@ class FcmService {
     return payloadData;
   }
 
+  Map<String, dynamic> _normalizeFcmData(Map<String, dynamic> rawData) =>
+      normalizeFcmData(rawData);
+
   void _listenForForegroundMessages() {
-    FirebaseMessaging.onMessage.listen((RemoteMessage message) {
+    FirebaseMessaging.onMessage.listen((RemoteMessage message) async {
       final notification = message.notification;
-      final data = _normalizeFcmData(message.data);
+      final data = normalizeFcmData(message.data);
 
-      final title = notification?.title ??
-          data['title']?.toString() ??
-          data['name']?.toString() ??
-          data['subject']?.toString() ??
-          data['header']?.toString() ??
-          'New Notification';
+      final rawTitle = extractTitle(notification, data);
+      final body = extractBody(notification, data);
 
-      final body = notification?.body ??
-          data['body']?.toString() ??
-          data['message']?.toString() ??
-          data['content']?.toString() ??
-          data['description']?.toString() ??
-          data['text']?.toString() ??
-          '';
-
-      if (title.isNotEmpty || body.isNotEmpty) {
-        final isSelfAdd = NotificationService.isSelfAddLeadNotification(
-          title: title,
-          body: body,
-          data: data,
+      if (rawTitle.isEmpty && body.isEmpty) {
+        debugPrint(
+          'FCM foreground: skipping empty/silent message '
+          '(id=${message.messageId}, dataKeys=${data.keys.toList()})',
         );
+        return;
+      }
 
-        NotificationService.instance.addNotification(
-          title: title,
-          body: body,
-          type: data['type']?.toString() ??
-              data['notificationType']?.toString() ??
-              data['referenceType']?.toString(),
-          data: data,
-          speakTitle: !isSelfAdd,
-        );
+      final displayTitle = rawTitle.isNotEmpty ? rawTitle : 'Tickora CRM';
+      final isSelfAdd = NotificationService.isSelfAddLeadNotification(
+        title: displayTitle,
+        body: body,
+        data: data,
+      );
+      final soundEnabled =
+          await NotificationService.instance.isNotificationSoundEnabled();
+      final shouldPlaySound = soundEnabled && !isSelfAdd;
 
-        final rawId = message.messageId?.hashCode ??
-            DateTime.now().millisecondsSinceEpoch;
-        final notificationId = rawId.abs() & 0x7fffffff;
+      NotificationService.instance.addNotification(
+        title: displayTitle,
+        body: body,
+        type: data['type']?.toString() ??
+            data['notificationType']?.toString() ??
+            data['referenceType']?.toString(),
+        data: data,
+        speakTitle: shouldPlaySound && rawTitle.isNotEmpty,
+      );
 
-        final channel = isSelfAdd ? _silentChannel : _channel;
+      final rawId = message.messageId?.hashCode ??
+          DateTime.now().millisecondsSinceEpoch;
+      final notificationId = rawId.abs() & 0x7fffffff;
 
-        final payloadData = Map<String, dynamic>.from(data);
-        payloadData['title'] = title;
-        payloadData['body'] = body;
+      final channel = isSelfAdd
+          ? _silentChannel
+          : (soundEnabled ? _channel : _noSoundChannel);
 
-        try {
-          _localNotifications.show(
-            notificationId,
-            title,
-            body,
-            NotificationDetails(
-              android: AndroidNotificationDetails(
-                channel.id,
-                channel.name,
-                channelDescription: channel.description,
-                importance: isSelfAdd ? Importance.low : Importance.max,
-                priority: isSelfAdd ? Priority.low : Priority.high,
-                icon: '@mipmap/launcher_icon',
-                styleInformation: BigTextStyleInformation(body),
-                playSound: !isSelfAdd,
-                enableVibration: !isSelfAdd,
-              ),
+      final payloadData = Map<String, dynamic>.from(data);
+      payloadData['title'] = displayTitle;
+      payloadData['body'] = body;
+
+      try {
+        _localNotifications.show(
+          notificationId,
+          displayTitle,
+          body,
+          NotificationDetails(
+            android: AndroidNotificationDetails(
+              channel.id,
+              channel.name,
+              channelDescription: channel.description,
+              importance: isSelfAdd ? Importance.low : Importance.max,
+              priority: isSelfAdd ? Priority.low : Priority.high,
+              icon: '@mipmap/launcher_icon',
+              styleInformation: BigTextStyleInformation(body),
+              playSound: shouldPlaySound,
+              enableVibration: !isSelfAdd,
             ),
-            payload: jsonEncode(payloadData),
-          );
-        } catch (e) {
-          debugPrint('Local notification show warning: $e');
-        }
+          ),
+          payload: jsonEncode(payloadData),
+        );
+      } catch (e) {
+        debugPrint('Local notification show warning: $e');
       }
     });
+  }
+
+  /// Updates foreground notification sound presentation (primarily for iOS).
+  Future<void> updateSoundPresentation(bool soundEnabled) async {
+    try {
+      await _messaging.setForegroundNotificationPresentationOptions(
+        alert: true,
+        badge: true,
+        sound: soundEnabled,
+      );
+    } catch (e) {
+      debugPrint('Error updating notification sound presentation: $e');
+    }
   }
 
   // ---------------------------------------------------------------------------

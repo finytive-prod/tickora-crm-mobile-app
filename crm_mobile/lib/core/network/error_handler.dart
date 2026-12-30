@@ -14,12 +14,21 @@ class ErrorHandler {
         lower.contains('502') ||
         lower.contains('504') ||
         lower.contains('500') ||
+        lower.contains('501') ||
+        lower.contains('505') ||
+        lower.contains('server 5') ||
         lower.contains('service unavailable') ||
+        lower.contains('server unavailable') ||
+        lower.contains('server is unavailable') ||
+        lower.contains('server error') ||
+        lower.contains('server down') ||
+        lower.contains('server is down') ||
         lower.contains('bad gateway') ||
         lower.contains('gateway timeout') ||
         lower.contains('internal server error') ||
         lower.contains('under maintenance') ||
         lower.contains('temporarily unavailable') ||
+        lower.contains('session could not be renewed') ||
         lower.contains('platform_security_context_unavailable') ||
         lower.contains('security_context_unavailable') ||
         lower.contains('service_unavailable');
@@ -27,6 +36,7 @@ class ErrorHandler {
 
   static bool isNetworkMessage(String? message) {
     if (message == null || message.trim().isEmpty) return false;
+    if (isServerDownMessage(message)) return false;
     final lower = message.toLowerCase();
     return lower.contains('internet') ||
         lower.contains('connection') ||
@@ -184,23 +194,55 @@ class ErrorHandler {
       case 429:
         return ApiException(message: hasServerMessage ? defaultMessage : 'Too many requests', statusCode: 429);
       case 500:
-        return ApiException(message: hasServerMessage ? defaultMessage : 'Internal server error (500). Please try again shortly.', statusCode: 500);
+        return ApiException(
+          message: hasServerMessage
+              ? (isServerDownMessage(defaultMessage) ? defaultMessage : '$defaultMessage (500)')
+              : 'Internal server error (500). Please try again shortly.',
+          statusCode: 500,
+        );
       case 502:
-        return ApiException(message: hasServerMessage ? defaultMessage : 'Bad gateway (502). Server is temporarily unavailable.', statusCode: 502);
+        return ApiException(
+          message: hasServerMessage
+              ? (isServerDownMessage(defaultMessage) ? defaultMessage : '$defaultMessage (502)')
+              : 'Bad gateway (502). Server is temporarily unavailable.',
+          statusCode: 502,
+        );
       case 503:
-        return ApiException(message: hasServerMessage ? defaultMessage : _serverUnavailableMessage, statusCode: 503);
+        return ApiException(
+          message: hasServerMessage
+              ? (isServerDownMessage(defaultMessage) ? defaultMessage : '$defaultMessage (503)')
+              : _serverUnavailableMessage,
+          statusCode: 503,
+        );
       case 504:
-        return ApiException(message: hasServerMessage ? defaultMessage : 'Gateway timeout (504). Server is temporarily unavailable.', statusCode: 504);
+        return ApiException(
+          message: hasServerMessage
+              ? (isServerDownMessage(defaultMessage) ? defaultMessage : '$defaultMessage (504)')
+              : 'Gateway timeout (504). Server is temporarily unavailable.',
+          statusCode: 504,
+        );
       default:
-        return ApiException(message: defaultMessage, statusCode: statusCode);
+        final msg = (statusCode != null && statusCode >= 500 && !isServerDownMessage(defaultMessage))
+            ? '$defaultMessage ($statusCode)'
+            : defaultMessage;
+        return ApiException(message: msg, statusCode: statusCode);
     }
   }
 
   static Failure mapExceptionToFailure(Object e) {
     if (e is ApiException) {
-      return ServerFailure(cleanErrorMessage(e.message));
+      final cleaned = cleanErrorMessage(e.message);
+      final msg = ((e.statusCode ?? 0) >= 500 && !isServerDownMessage(cleaned))
+          ? '$cleaned (${e.statusCode})'
+          : cleaned;
+      return ServerFailure(msg);
     } else if (e is DioException || e is SocketException || e is FormatException) {
-      return ServerFailure(cleanErrorMessage(handle(e).message));
+      final handled = handle(e);
+      final cleaned = cleanErrorMessage(handled.message);
+      final msg = ((handled.statusCode ?? 0) >= 500 && !isServerDownMessage(cleaned))
+          ? '$cleaned (${handled.statusCode})'
+          : cleaned;
+      return ServerFailure(msg);
     }
     return ServerFailure(cleanErrorMessage(e.toString()));
   }

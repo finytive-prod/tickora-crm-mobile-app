@@ -10,6 +10,7 @@ class LeadAudio extends Equatable {
   final DateTime? createdAt;
   final int durationSeconds;
   final String? durationStr;
+  final String? audioDuration;
   final String? startTimeStr;
   final String? endTimeStr;
   final String? fromNumber;
@@ -31,6 +32,7 @@ class LeadAudio extends Equatable {
     this.createdAt,
     this.durationSeconds = 0,
     this.durationStr,
+    this.audioDuration,
     this.startTimeStr,
     this.endTimeStr,
     this.fromNumber,
@@ -118,6 +120,7 @@ class LeadAudio extends Equatable {
         createdAt,
         durationSeconds,
         durationStr,
+        audioDuration,
         startTimeStr,
         endTimeStr,
         fromNumber,
@@ -142,6 +145,7 @@ class LeadAudioModel extends LeadAudio {
     super.createdAt,
     super.durationSeconds,
     super.durationStr,
+    super.audioDuration,
     super.startTimeStr,
     super.endTimeStr,
     super.fromNumber,
@@ -201,6 +205,7 @@ class LeadAudioModel extends LeadAudio {
       createdAt: parsedCreatedAt,
       durationSeconds: parsedDur,
       durationStr: rawDurStr,
+      audioDuration: json['audioDuration']?.toString() ?? json['audio_duration']?.toString(),
       startTimeStr: json['startTime']?.toString() ?? json['start_time']?.toString() ?? json['startTimeStr']?.toString(),
       endTimeStr: json['endTime']?.toString() ?? json['end_time']?.toString() ?? json['endTimeStr']?.toString(),
       fromNumber: json['fromNumber']?.toString() ?? json['from_number']?.toString() ?? json['from']?.toString(),
@@ -225,6 +230,7 @@ class LeadAudioModel extends LeadAudio {
       'createdAt': createdAt?.toIso8601String(),
       'duration': durationStr ?? durationSeconds.toString(),
       'durationSeconds': durationSeconds,
+      'audioDuration': audioDuration,
       'startTime': startTimeStr,
       'endTime': endTimeStr,
       'fromNumber': fromNumber,

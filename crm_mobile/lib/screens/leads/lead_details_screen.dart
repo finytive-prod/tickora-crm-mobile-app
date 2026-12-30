@@ -34,6 +34,7 @@ import 'package:crm_mobile/screens/leads/widgets/lead_call_logs_tab.dart';
 import 'package:crm_mobile/screens/leads/widgets/lead_documents_tab.dart';
 import 'package:crm_mobile/core/services/privilege_service.dart';
 import 'package:crm_mobile/widgets/confirmation_dialog.dart';
+import 'package:crm_mobile/widgets/branch_picker_dialog.dart';
 import 'package:crm_mobile/widgets/call_number_picker_sheet.dart';
 
 class LeadDetailsScreen extends StatelessWidget {
@@ -92,6 +93,7 @@ class _LeadDetailsViewState extends State<LeadDetailsView>
   bool _isLoadingRecordings = false;
   bool _hasStoragePermission = true;
   bool _wasEdited = false;
+  String? _selectedBranchName;
   int? _lastCallTimestamp;
   final Map<String, String> _resolvedCallTypes = {};
   final Map<String, int> _resolvedAudioDurations = {};
@@ -1095,6 +1097,39 @@ class _LeadDetailsViewState extends State<LeadDetailsView>
                                       ),
                                     ),
                                   ),
+                                if (BranchPickerDialog.isMetAtOfficeStatus(
+                                      lead.status?.statusName,
+                                    ) &&
+                                    ((lead.branchName?.trim().isNotEmpty ?? false) ||
+                                        (_selectedBranchName?.trim().isNotEmpty ?? false)))
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 4),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(
+                                          Icons.location_on_outlined,
+                                          size: 13,
+                                          color: AppColors.primary,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Flexible(
+                                          child: Text(
+                                            (lead.branchName?.trim().isNotEmpty ?? false)
+                                                ? lead.branchName!.trim()
+                                                : _selectedBranchName!.trim(),
+                                            style: const TextStyle(
+                                              color: AppColors.textSecondary,
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                               ],
                             ),
                           ),
@@ -1322,8 +1357,21 @@ class _LeadDetailsViewState extends State<LeadDetailsView>
                 if (confirmed != true) return;
               }
 
+              String? branchId;
+              if (BranchPickerDialog.isMetAtOfficeStatus(targetStatus.statusName)) {
+                if (!context.mounted) return;
+                final selectedBranch = await BranchPickerDialog.show(context);
+                if (selectedBranch == null) return;
+                branchId = selectedBranch.id;
+                if (mounted) {
+                  setState(() => _selectedBranchName = selectedBranch.branchName);
+                }
+              } else if (_selectedBranchName != null && mounted) {
+                setState(() => _selectedBranchName = null);
+              }
+
               if (context.mounted) {
-                _updateLeadStatus(context, lead, newStatusId);
+                _updateLeadStatus(context, lead, newStatusId, branchId: branchId);
               }
             }
           },
@@ -2038,8 +2086,9 @@ class _LeadDetailsViewState extends State<LeadDetailsView>
   void _updateLeadStatus(
     BuildContext context,
     LeadDetail lead,
-    String newStatusId,
-  ) {
+    String newStatusId, {
+    String? branchId,
+  }) {
     final leadData = {
       'firstName': lead.firstName,
       'lastName': lead.lastName,
@@ -2049,6 +2098,7 @@ class _LeadDetailsViewState extends State<LeadDetailsView>
       'alternatePhone': lead.alternatePhone,
       'sourceId': lead.source?.id,
       'statusId': newStatusId,
+      if (branchId != null) 'branchId': branchId,
       'score': lead.score ?? 0,
       // 'priority': lead.priority,
       'industry': lead.industry,

@@ -9,6 +9,7 @@ import 'package:crm_mobile/screens/pipeline/widgets/pipeline_lead_card.dart';
 import 'package:crm_mobile/widgets/spinning_logo.dart';
 import 'package:crm_mobile/core/utils/text_selection_utils.dart';
 import 'package:crm_mobile/widgets/confirmation_dialog.dart';
+import 'package:crm_mobile/widgets/branch_picker_dialog.dart';
 import 'package:crm_mobile/core/services/privilege_service.dart';
 
 class LeadPipelineScreen extends StatefulWidget {
@@ -153,6 +154,13 @@ class _LeadPipelineScreenState extends State<LeadPipelineScreen> {
       if (confirmed != true || !mounted) return;
     }
 
+    String? branchId;
+    if (BranchPickerDialog.isMetAtOfficeStatus(targetStatus.statusName)) {
+      final selectedBranch = await BranchPickerDialog.show(context);
+      if (selectedBranch == null || !mounted) return;
+      branchId = selectedBranch.id;
+    }
+
     // Optimistic UI update
     setState(() {
       final updatedSourceLeads = sourceCol.leads.where((l) => l.id != lead.id).toList();
@@ -179,7 +187,11 @@ class _LeadPipelineScreenState extends State<LeadPipelineScreen> {
     );
 
     // Call API in background
-    final res = await _leadsRepository.updateLeadStatusInPipeline(lead.id, targetStatus.id);
+    final res = await _leadsRepository.updateLeadStatusInPipeline(
+      lead.id,
+      targetStatus.id,
+      branchId: branchId,
+    );
     res.fold(
       (failure) {
         if (mounted) {

@@ -14,6 +14,7 @@ import 'package:crm_mobile/blocs/leads_state.dart';
 import 'package:crm_mobile/injection/injection.dart';
 import 'package:crm_mobile/widgets/custom_text_field.dart';
 import 'package:crm_mobile/widgets/custom_dropdown_field.dart';
+import 'package:crm_mobile/widgets/branch_picker_dialog.dart';
 import 'package:crm_mobile/repositories/followups_repository.dart';
 
 class EditFollowUpScreen extends StatelessWidget {
@@ -265,13 +266,28 @@ class _EditFollowUpViewState extends State<EditFollowUpView> {
     }
   }
 
-  void _submitLeadUpdate() {
+  Future<void> _submitLeadUpdate() async {
     if (!(_leadUpdateFormKey.currentState?.validate() ?? false)) {
       setState(() {
         _leadUpdateAutovalidateMode = AutovalidateMode.onUserInteraction;
       });
       return;
     }
+
+    String? branchId;
+    if (_selectedStatusId != null) {
+      final leadsState = context.read<LeadsBloc>().state;
+      final statuses = leadsState is LeadsLoaded
+          ? leadsState.statuses
+          : (LeadsBloc.cachedStatuses ?? const <LeadStatus>[]);
+      final matched = statuses.where((s) => s.id == _selectedStatusId).firstOrNull;
+      if (BranchPickerDialog.isMetAtOfficeStatus(matched?.statusName)) {
+        final selectedBranch = await BranchPickerDialog.show(context);
+        if (selectedBranch == null || !mounted) return;
+        branchId = selectedBranch.id;
+      }
+    }
+
     final List<String> reminders = [];
     if (_pushNotification) reminders.add("Push");
     if (_emailAlert) reminders.add("Email");
@@ -283,6 +299,7 @@ class _EditFollowUpViewState extends State<EditFollowUpView> {
     final updateData = {
       "leadTask": _leadTaskController.text.trim(),
       "statusId": _selectedStatusId,
+      "branchId": branchId,
       "priority": _selectedPriority,
       "assignedUserId": _selectedAgentId,
       "followupDate": _dateController.text.trim(),

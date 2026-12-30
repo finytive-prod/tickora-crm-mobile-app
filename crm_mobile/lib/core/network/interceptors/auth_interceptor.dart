@@ -236,6 +236,27 @@ class AuthInterceptor extends Interceptor {
 
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) async {
+    try {
+      await _recoverRequest(err, handler);
+    } catch (error) {
+      // Dio cannot finish an async interceptor unless its handler is completed.
+      // Storage or recovery failures must not leave the UI waiting forever.
+      if (!handler.isCompleted) {
+        handler.next(DioException(
+          requestOptions: err.requestOptions,
+          error: ApiException(
+            message: 'Your session could not be renewed. Please try again.',
+            statusCode: 503,
+          ),
+        ));
+      }
+    }
+  }
+
+  Future<void> _recoverRequest(
+    DioException err,
+    ErrorInterceptorHandler handler,
+  ) async {
     final path = err.requestOptions.path.toLowerCase();
     final isAuthEndpoint = err.requestOptions.extra['isLogout'] == true ||
         path.contains('/oauth2/') ||
@@ -329,12 +350,10 @@ class AuthInterceptor extends Interceptor {
               await _tokenStorage.clearTokens();
               onSessionExpired();
             }
-            NetworkLogManager.instance.logError(retryErr);
-            return handler.reject(retryErr);
+            return handler.next(retryErr);
           } catch (retryOtherErr) {
             debugPrint('AuthInterceptor: Retry request non-dio error: $retryOtherErr');
-            NetworkLogManager.instance.logError(err);
-            return handler.reject(err);
+            return handler.next(err);
           } finally {
             retryDio.close();
           }
@@ -349,8 +368,7 @@ class AuthInterceptor extends Interceptor {
                 statusCode: 503,
               ),
             );
-            NetworkLogManager.instance.logError(renewErr);
-            return handler.reject(renewErr);
+            return handler.next(renewErr);
           }
           // Permanent refresh failure already cleared tokens; ensure caller session expiry fires.
           onSessionExpired();

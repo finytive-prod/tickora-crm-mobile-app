@@ -19,10 +19,21 @@ import 'package:crm_mobile/core/network/api_client.dart';
 import 'package:crm_mobile/core/network/api_constants.dart';
 import 'package:crm_mobile/repositories/leads_repository.dart';
 
-class LeadDocumentsTab extends StatelessWidget {
+class LeadDocumentsTab extends StatefulWidget {
   final LeadDetailsLoaded state;
 
   const LeadDocumentsTab({super.key, required this.state});
+
+  @override
+  State<LeadDocumentsTab> createState() => _LeadDocumentsTabState();
+}
+
+class _LeadDocumentsTabState extends State<LeadDocumentsTab> {
+  bool _isPickingFile = false;
+
+  LeadDetailsLoaded get state => widget.state;
+
+  bool get _isUploadBusy => state.isAttachmentsLoading || _isPickingFile;
 
   bool get _canDeleteLead =>
       sl.isRegistered<PrivilegeService>() &&
@@ -81,7 +92,7 @@ class LeadDocumentsTab extends StatelessWidget {
                 child: IconButton(
                   icon: const Icon(Icons.camera_alt_rounded, color: AppColors.primary, size: 24),
                   tooltip: 'Take Photo',
-                  onPressed: state.isAttachmentsLoading
+                  onPressed: _isUploadBusy
                       ? null
                       : () => _pickFromCamera(context, state.leadDetail.id),
                 ),
@@ -99,7 +110,7 @@ class LeadDocumentsTab extends StatelessWidget {
                       ),
                       elevation: 0,
                     ),
-                    icon: state.isAttachmentsLoading 
+                    icon: _isUploadBusy
                         ? const SizedBox(
                             width: 18, 
                             height: 18, 
@@ -107,11 +118,11 @@ class LeadDocumentsTab extends StatelessWidget {
                           )
                         : const Icon(Icons.upload_file_outlined),
                     label: Text(
-                      state.isAttachmentsLoading ? 'Uploading...' : 'Upload Document',
+                      _isUploadBusy ? 'Uploading...' : 'Upload Document',
                       style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                     ),
-                    onPressed: state.isAttachmentsLoading 
-                        ? null 
+                    onPressed: _isUploadBusy
+                        ? null
                         : () => _pickFromFiles(context, state.leadDetail.id),
                   ),
                 ),
@@ -581,6 +592,8 @@ class LeadDocumentsTab extends StatelessWidget {
 
 
   Future<void> _pickFromCamera(BuildContext context, String leadId) async {
+    if (_isUploadBusy) return;
+    setState(() => _isPickingFile = true);
     try {
       final picker = ImagePicker();
       final XFile? photo = await picker.pickImage(
@@ -601,10 +614,14 @@ class LeadDocumentsTab extends StatelessWidget {
           SnackBar(content: Text('Failed to capture photo: $e')),
         );
       }
+    } finally {
+      if (mounted) setState(() => _isPickingFile = false);
     }
   }
 
   Future<void> _pickFromFiles(BuildContext context, String leadId) async {
+    if (_isUploadBusy) return;
+    setState(() => _isPickingFile = true);
     try {
       final result = await FilePicker.pickFiles(
         type: FileType.any,
@@ -626,6 +643,8 @@ class LeadDocumentsTab extends StatelessWidget {
           SnackBar(content: Text('Failed to pick file: $e')),
         );
       }
+    } finally {
+      if (mounted) setState(() => _isPickingFile = false);
     }
   }
 }

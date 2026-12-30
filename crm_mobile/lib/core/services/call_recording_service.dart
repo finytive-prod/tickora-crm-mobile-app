@@ -76,10 +76,7 @@ class CallRecordingService {
           'Call ended detected via channel: phone=$phone, isMissed=$isMissed, wasOffhook=$wasOffhook, offhookDurationMs=$offhookDurationMs',
         );
         AutoCallRecordingUploader.syncRecentCallsIfAvailable(force: true);
-        _postCallRetryTimer?.cancel();
-        _postCallRetryTimer = Timer(const Duration(seconds: 5), () {
-          AutoCallRecordingUploader.syncRecentCallsIfAvailable(force: true);
-        });
+        _schedulePostCallRetries();
       }
     });
 
@@ -109,20 +106,27 @@ class CallRecordingService {
     required String currentUserId,
     required String currentUserName,
   }) {
-    var displayAssigned = assignedToName.trim();
+    String cleanVal(String? v) {
+      final t = v?.trim() ?? '';
+      return t.toLowerCase() == 'null' ? '' : t;
+    }
+
+    var displayAssigned = cleanVal(assignedToName);
+    final cleanLeadName = cleanVal(leadName);
+    final cleanLeadId = cleanVal(leadId);
+    final cleanAssignedId = cleanVal(assignedToId);
     bool isAssignedToMe = false;
     bool isAssignedToOther = false;
 
     if (found) {
-      final cleanAssigned = displayAssigned.toLowerCase();
+      final lowerAssigned = displayAssigned.toLowerCase();
       final isUnassigned = displayAssigned.isEmpty ||
-          cleanAssigned == 'unassigned' ||
-          cleanAssigned == 'null' ||
-          cleanAssigned == 'n/a' ||
-          cleanAssigned == 'none';
-      final normalizedOwnerName = cleanAssigned.split(' - ').first.trim();
+          lowerAssigned == 'unassigned' ||
+          lowerAssigned == 'n/a' ||
+          lowerAssigned == 'none';
+      final normalizedOwnerName = lowerAssigned.split(' - ').first.trim();
       final normalizedCurrentName = currentUserName.trim().toLowerCase();
-      final normalizedAssignedId = assignedToId.trim();
+      final normalizedAssignedId = cleanAssignedId;
       final normalizedCurrentId = currentUserId.trim();
 
       if (normalizedAssignedId.isNotEmpty && normalizedCurrentId.isNotEmpty) {
@@ -157,8 +161,10 @@ class CallRecordingService {
     return {
       'phoneNumber': phone,
       'isExisting': found,
-      'leadName': leadName,
-      'leadId': isAssignedToOther && !canView ? '' : leadId,
+      'leadName': cleanLeadName.isNotEmpty
+          ? cleanLeadName
+          : (found ? 'Existing Lead' : 'Unknown Caller'),
+      'leadId': isAssignedToOther && !canView ? '' : cleanLeadId,
       'badgeMessage': isAssignedToOther
           ? 'ASSIGNED TO ${displayAssigned.toUpperCase()}'
           : (found ? 'LEAD ALREADY EXISTS' : 'NEW NUMBER'),
@@ -199,8 +205,12 @@ class CallRecordingService {
         if (phone.trim().isNotEmpty && phone.trim() != last10) phone.trim(),
       ];
 
-      String firstNonEmpty(List<String?> values) =>
-          values.map((v) => v?.trim() ?? '').firstWhere((v) => v.isNotEmpty, orElse: () => '');
+      String firstNonEmpty(List<String?> values) => values
+          .map((v) => v?.trim() ?? '')
+          .firstWhere(
+            (v) => v.isNotEmpty && v.toLowerCase() != 'null',
+            orElse: () => '',
+          );
 
       // 1. Check via searchLeadByNumber (/leads/search/number?phone=...) with deduplicated queries
       for (final q in queries) {
@@ -367,17 +377,17 @@ class CallRecordingService {
     return lower.contains('already') ||
         lower.contains('exist') ||
         lower.contains('duplicate') ||
+        lower.contains('unique') ||
         lower.contains('409');
   }
 
   static bool _isNonRetryableClientError(String message) {
     final lower = message.toLowerCase();
+    // Treat 401/unauthorized as retryable so queued invites sync after token refresh.
     return lower.contains('400') ||
-        lower.contains('401') ||
         lower.contains('403') ||
         lower.contains('404') ||
         lower.contains('422') ||
-        lower.contains('unauthorized') ||
         lower.contains('forbidden') ||
         lower.contains('validation') ||
         lower.contains('invalid phone') ||
@@ -472,6 +482,16 @@ class CallRecordingService {
       existingMatch: existingMatch,
       errorMessage: null,
     );
+  }
+
+  static void _schedulePostCallRetries([int index = 0]) {
+    const delays = [5, 15, 30];
+    if (index >= delays.length) return;
+    _postCallRetryTimer?.cancel();
+    _postCallRetryTimer = Timer(Duration(seconds: delays[index]), () {
+      AutoCallRecordingUploader.syncRecentCallsIfAvailable(force: true);
+      _schedulePostCallRetries(index + 1);
+    });
   }
 
   static void _schedulePendingQuickAddRetry() {
@@ -671,6 +691,9 @@ class CallRecordingService {
           defaultStatusId = def.id;
           payload['leadStatusId'] = def.id;
           payload['statusId'] = def.id;
+          if (prefs != null && def.id.isNotEmpty) {
+            await prefs.setString('default_lead_status_id', def.id);
+          }
         }
       }
 

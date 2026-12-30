@@ -332,7 +332,7 @@ class CallRecordingManager(private val context: Context) {
         val cleanDigits = cleanPhone(phone)
         if (containsConflictingPhone(fileName, cleanDigits)) return false
 
-        val maxMarginMs = 60 * 1000L
+        val maxMarginMs = 90 * 1000L
         val logs = resolveLogsForTime(effectiveTime, cachedLogs)
         val (bestSame, bestOther) = closestCallDistances(effectiveTime, cleanDigits, logs)
         return bestSame <= maxMarginMs && bestSame < bestOther

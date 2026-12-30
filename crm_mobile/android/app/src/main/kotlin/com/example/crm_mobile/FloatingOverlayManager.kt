@@ -472,13 +472,18 @@ object FloatingOverlayManager {
 
         if (isAssignedToOther) {
             // Case 1: Assigned to other staff -> Show whom it is assigned to and hide Invite/action button
-            val assignedDisplay = if (assignedToName.isNotBlank()) assignedToName else "Another Staff"
-            tvStatusBadge.text = "ASSIGNED TO ${assignedDisplay.uppercase()}"
+            val cleanAssigned = assignedToName.trim().let {
+                if (it.equals("null", ignoreCase = true) || it.isBlank()) "Another Staff" else it
+            }
+            tvStatusBadge.text = "ASSIGNED TO ${cleanAssigned.uppercase()}"
             tvStatusBadge.setBackgroundResource(R.drawable.bg_badge_tracked)
             tvStatusBadge.setTextColor(ContextCompat.getColor(context, R.color.badge_tracked_text))
 
-            tvCallerName.text = contactName.ifBlank { "Existing Lead" }
-            tvLeadMessage?.text = "Assigned to: $assignedDisplay"
+            val cleanName = contactName.trim().let {
+                if (it.equals("null", ignoreCase = true) || it.isBlank()) "Existing Lead" else it
+            }
+            tvCallerName.text = cleanName
+            tvLeadMessage?.text = "Assigned to: $cleanAssigned"
             tvLeadMessage?.visibility = View.VISIBLE
 
             btnCardAction.visibility = View.GONE
@@ -599,6 +604,12 @@ object FloatingOverlayManager {
         }
     }
 
+    private fun JSONObject.optCleanString(key: String): String {
+        if (isNull(key)) return ""
+        val value = optString(key, "").trim()
+        return if (value.equals("null", ignoreCase = true)) "" else value
+    }
+
     private fun lookupLeadNative(context: Context, phoneNumber: String) {
         Thread {
             try {
@@ -634,20 +645,20 @@ object FloatingOverlayManager {
                     val bodyStr = conn.inputStream.bufferedReader().use { it.readText() }
                     val data = JSONObject(bodyStr).optJSONObject("data")
                     if (data != null) {
-                        val leadId = data.optString("leadId", "").ifBlank { data.optString("id", "") }.trim()
+                        val leadId = data.optCleanString("leadId").ifBlank { data.optCleanString("id") }
                         val alreadyMapped = data.optBoolean("alreadyMapped", false) || leadId.isNotEmpty()
                         if (alreadyMapped) {
-                            val leadName = data.optString("name", "").ifBlank {
-                                data.optString("leadNumber", "").ifBlank { "Existing Lead" }
-                            }.trim()
-                            val assignedToId = data.optString("assignedToId", "").ifBlank {
-                                data.optString("ownerUserId", "")
-                            }.trim()
-                            var assignedToName = data.optString("assignedToName", "").ifBlank {
-                                data.optString("assignedToInfo", "").ifBlank {
-                                    data.optString("assignedToRole", "")
+                            val leadName = data.optCleanString("name").ifBlank {
+                                data.optCleanString("leadNumber").ifBlank { "Existing Lead" }
+                            }
+                            val assignedToId = data.optCleanString("assignedToId").ifBlank {
+                                data.optCleanString("ownerUserId")
+                            }
+                            var assignedToName = data.optCleanString("assignedToName").ifBlank {
+                                data.optCleanString("assignedToInfo").ifBlank {
+                                    data.optCleanString("assignedToRole")
                                 }
-                            }.trim()
+                            }
                             val canView = data.optBoolean("canView", true)
 
                             val currentUserId = (prefs.getString("flutter.userId", "") ?: "").trim()
@@ -667,7 +678,7 @@ object FloatingOverlayManager {
                             }
 
                             val isOther = !isMine || !canView
-                            if (isOther && assignedToName.isEmpty()) assignedToName = "Another Staff"
+                            if (isOther && isUnassigned) assignedToName = "Another Staff"
 
                             updateLeadInfo(
                                 phoneNumber = phoneNumber,
@@ -810,6 +821,7 @@ object FloatingOverlayManager {
                     if (tenantId.isNotEmpty()) setRequestProperty("X-Tenant-ID", tenantId)
                 }
 
+                val defaultStatusId = (prefs.getString("flutter.default_lead_status_id", "") ?: "").trim()
                 val jsonPayload = JSONObject().apply {
                     put("phone", phoneToSave)
                     put("mobile", phoneToSave)
@@ -819,6 +831,10 @@ object FloatingOverlayManager {
                     if (userId.isNotBlank()) {
                         put("assignedTo", userId)
                         put("ownerUserId", userId)
+                    }
+                    if (defaultStatusId.isNotBlank()) {
+                        put("leadStatusId", defaultStatusId)
+                        put("statusId", defaultStatusId)
                     }
                 }
 
@@ -839,7 +855,8 @@ object FloatingOverlayManager {
                 val lowerBody = bodyStr.lowercase()
                 val isAlreadyExists = responseCode == 409 ||
                     lowerBody.contains("already") ||
-                    lowerBody.contains("duplicate")
+                    lowerBody.contains("duplicate") ||
+                    lowerBody.contains("unique")
 
                 if (responseCode in 200..204 || isAlreadyExists) {
                     val extractedId = extractLeadIdFromJson(bodyStr)
@@ -867,7 +884,21 @@ object FloatingOverlayManager {
                         )
                         android.widget.Toast.makeText(context, "Lead invited successfully", android.widget.Toast.LENGTH_SHORT).show()
                     }
+                } else if (responseCode == 401) {
+                    // Token likely expired while backgrounded — keep queued so Flutter refreshes & syncs
+                    Log.w(TAG, "performNativeQuickInvite: 401 unauthorized; keeping queued for Flutter sync")
+                    mainHandler.post {
+                        updateLeadInfo(
+                            phoneNumber = phoneNumber,
+                            leadName = "Unknown Caller",
+                            leadId = "",
+                            isExisting = false,
+                            badgeMessage = "QUEUED - WILL SYNC"
+                        )
+                        android.widget.Toast.makeText(context, "Session expired — queued to sync when app opens", android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 } else if (responseCode in 400..499 && responseCode != 408 && responseCode != 429) {
+                    Log.w(TAG, "performNativeQuickInvite rejected ($responseCode): $bodyStr")
                     removeNativePendingInvite(prefs, phoneToSave)
                     mainHandler.post {
                         updateLeadInfo(

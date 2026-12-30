@@ -136,6 +136,7 @@ class _AddFollowUpViewState extends State<_AddFollowUpView> {
         "notifySMS": _notifySMS,
         "notifyPush": _notifyPush,
         "description": _descriptionController.text.trim().isEmpty ? null : _descriptionController.text.trim(),
+        "branchId": null,
       };
 
       context.read<FollowUpsBloc>().add(AddFollowUpEvent(leadId: widget.leadId, data: body));

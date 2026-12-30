@@ -51,6 +51,8 @@ class LeadDetail extends Equatable {
   final String? alternatePhone;
   final LeadSource? source;
   final LeadStatus? status;
+  final String? branchId;
+  final String? branchName;
   final int? score;
   final String? priority;
   final String? industry;
@@ -83,6 +85,8 @@ class LeadDetail extends Equatable {
     this.alternatePhone,
     this.source,
     this.status,
+    this.branchId,
+    this.branchName,
     this.score,
     this.priority,
     this.industry,
@@ -118,6 +122,8 @@ class LeadDetail extends Equatable {
         alternatePhone,
         source,
         status,
+        branchId,
+        branchName,
         score,
         priority,
         industry,
@@ -153,6 +159,8 @@ class LeadDetailModel extends LeadDetail {
     super.alternatePhone,
     super.source,
     super.status,
+    super.branchId,
+    super.branchName,
     super.score,
     super.priority,
     super.industry,
@@ -281,6 +289,17 @@ class LeadDetailModel extends LeadDetail {
           json['alternate_phone']?.toString(),
       source: json['source'] != null ? LeadSourceModel.fromJson(json['source']) : null,
       status: json['status'] != null ? LeadStatusModel.fromJson(json['status']) : null,
+      branchId: (() {
+        final raw = json['branchId'] ?? (json['branch'] is Map ? json['branch']['id'] : null);
+        final v = raw?.toString().trim();
+        return (v != null && v.isNotEmpty) ? v : null;
+      })(),
+      branchName: (() {
+        final raw = json['branchName'] ??
+            (json['branch'] is Map ? (json['branch']['branchName'] ?? json['branch']['name']) : null);
+        final v = raw?.toString().trim();
+        return (v != null && v.isNotEmpty) ? v : null;
+      })(),
       score: json['score'] is int ? json['score'] : (json['score'] != null ? int.tryParse(json['score'].toString()) : null),
       priority: json['priority'],
       industry: json['industry'],

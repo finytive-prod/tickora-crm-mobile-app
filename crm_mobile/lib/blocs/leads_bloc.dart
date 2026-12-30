@@ -109,6 +109,7 @@ class LeadsBloc extends Bloc<LeadsEvent, LeadsState> {
   final Set<String> _inFlightCallLogs = {};
   final Set<String> _inFlightAuditLogs = {};
   final Set<String> _inFlightAttachments = {};
+  final Set<String> _inFlightUploadAttachments = {};
   bool _isFetchingStatuses = false;
   bool _isFetchingSources = false;
   bool _isFetchingPriorities = false;
@@ -840,21 +841,27 @@ class LeadsBloc extends Bloc<LeadsEvent, LeadsState> {
   }
 
   Future<void> _onUploadLeadAttachment(UploadLeadAttachment event, Emitter<LeadsState> emit) async {
+    if (_inFlightUploadAttachments.contains(event.leadId)) return;
     final currentState = state;
     if (currentState is LeadDetailsLoaded && currentState.leadDetail.id == event.leadId) {
-      emit(currentState.copyWith(isAttachmentsLoading: true, attachmentsError: null));
-      final result = await uploadLeadAttachmentUseCase(event.leadId, event.filePath);
-      result.fold(
-        (failure) {
-          final latest = state;
-          if (latest is LeadDetailsLoaded && latest.leadDetail.id == event.leadId) {
-            emit(latest.copyWith(isAttachmentsLoading: false, attachmentsError: failure.message));
-          }
-        },
-        (_) {
-          add(FetchLeadAttachments(event.leadId));
-        },
-      );
+      _inFlightUploadAttachments.add(event.leadId);
+      try {
+        emit(currentState.copyWith(isAttachmentsLoading: true, attachmentsError: null));
+        final result = await uploadLeadAttachmentUseCase(event.leadId, event.filePath);
+        result.fold(
+          (failure) {
+            final latest = state;
+            if (latest is LeadDetailsLoaded && latest.leadDetail.id == event.leadId) {
+              emit(latest.copyWith(isAttachmentsLoading: false, attachmentsError: failure.message));
+            }
+          },
+          (_) {
+            add(FetchLeadAttachments(event.leadId));
+          },
+        );
+      } finally {
+        _inFlightUploadAttachments.remove(event.leadId);
+      }
     }
   }
 

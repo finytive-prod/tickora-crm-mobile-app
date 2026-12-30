@@ -1482,6 +1482,7 @@ class AutoCallRecordingUploader {
             );
             return;
           }
+          bool retryUploaded = false;
           await autoScanAndUploadLeadRecordings(
             context: null,
             leadId: leadIdToUpload,
@@ -1489,13 +1490,25 @@ class AutoCallRecordingUploader {
             callTimestamp: callTs,
             initialBound: 'OUT',
             onUploadSuccess: () {
+              retryUploaded = true;
               if (onUploadSuccess != null) onUploadSuccess();
             },
           );
-          await _clearPendingCall(
-            onlyIfLeadId: leadIdToUpload,
-            onlyIfStartMs: callTs,
-          );
+          final retryAgeMs = DateTime.now().millisecondsSinceEpoch - callTs;
+          if (retryUploaded ||
+              retryAgeMs > 120000 ||
+              _isOutgoingRecentlyUploaded(
+                phoneToUpload,
+                leadIdToUpload,
+                timestampMs: callTs,
+                requireConnected: true,
+                requireAudio: true,
+              )) {
+            await _clearPendingCall(
+              onlyIfLeadId: leadIdToUpload,
+              onlyIfStartMs: callTs,
+            );
+          }
         });
       }
 
@@ -2035,7 +2048,6 @@ class AutoCallRecordingUploader {
             result.fold(
               (failure) {
                 debugPrint('Auto-upload failed: ${failure.message}');
-                if (onUploadSuccess != null) onUploadSuccess();
               },
               (audio) async {
                 await _markAsUploaded(recordingPath!, length);
@@ -2057,11 +2069,9 @@ class AutoCallRecordingUploader {
         debugPrint(
           'No new system recording found for call at $callTimestamp for $phoneNumber',
         );
-        if (onUploadSuccess != null) onUploadSuccess();
       }
     } catch (e) {
       debugPrint('Error in checkAndUploadLatestRecording: $e');
-      if (onUploadSuccess != null) onUploadSuccess();
     }
   }
 
@@ -2343,7 +2353,17 @@ class AutoCallRecordingUploader {
                   existingServerAudios: serverAudios,
                   existingServerCallLogs: serverCallLogs,
                 ));
-        if (alreadyConnectedUploaded) {
+        final hasServerRealAudio = serverAudios.any((s) {
+          if (s.size <= 0) return false;
+          final sMs = parseCallDateTime(
+                s.callDate,
+                s.startTimeStr,
+                s.createdAt?.toIso8601String(),
+              )?.millisecondsSinceEpoch ??
+              (parseTimestampFromFileName(s.displayName) ?? 0);
+          return sMs > 0 && metaStartMs > 0 && (sMs - metaStartMs).abs() <= 90000;
+        });
+        if (alreadyConnectedUploaded && hasServerRealAudio) {
           debugPrint(
             'Phase 1: Connected call already uploaded around $metaStartMs for $leadId ($phoneNumber). Skipping duplicate audio upload for $path.',
           );

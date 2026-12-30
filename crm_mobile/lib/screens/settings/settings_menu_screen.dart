@@ -4,6 +4,7 @@ import 'package:crm_mobile/screens/settings/lead_custom_form_screen.dart';
 import 'package:crm_mobile/screens/settings/lead_statuses_screen.dart';
 import 'package:crm_mobile/screens/settings/lead_sources_screen.dart';
 import 'package:crm_mobile/screens/settings/roles_permissions_screen.dart';
+import 'package:crm_mobile/screens/settings/branches_screen.dart';
 import 'package:crm_mobile/core/services/privilege_service.dart';
 import 'package:crm_mobile/injection/injection.dart';
 
@@ -104,6 +105,18 @@ class SettingsMenuScreen extends StatelessWidget {
                     },
                   ));
                 }
+
+                items.add(_buildMenuItem(
+                  context: context,
+                  icon: Icons.location_city_outlined,
+                  title: 'Branches',
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (context) => const BranchesScreen()),
+                    );
+                  },
+                ));
 
                 if (items.isEmpty) {
                   return const Padding(

@@ -721,6 +721,12 @@ class _LeadCallLogsTabState extends State<LeadCallLogsTab> {
             ? 'Unanswered Call'
             : (matchedAudio != null ? _cleanAudioTitle(matchedAudio.displayName, isIncoming: isIncoming, isUnanswered: false) : (isIncoming ? 'Incoming Call' : 'Outgoing Call')));
 
+    final rawAudioDur = (log.audioDuration.isNotEmpty && log.audioDuration != 'null')
+        ? log.audioDuration
+        : (matchedAudio?.audioDuration ?? '');
+    final audioDurationStr =
+        (rawAudioDur.isNotEmpty && rawAudioDur != 'null') ? rawAudioDur : '';
+
     return _CallCardData(
       audio: hasRealAudio ? matchedAudio : null,
       timestamp: logTimestamp,
@@ -733,6 +739,7 @@ class _LeadCallLogsTabState extends State<LeadCallLogsTab> {
       startTimeStr: displayStartTime,
       endTimeStr: displayEndTime,
       durationStr: durStr,
+      audioDurationStr: audioDurationStr,
       sizeStr: sizeStr,
       dateStr: dateStr,
     );
@@ -1015,6 +1022,12 @@ class _LeadCallLogsTabState extends State<LeadCallLogsTab> {
               _buildMetaItem('Audio Size', sizeStr),
             ],
           ),
+          if (audio.audioDuration != null &&
+              audio.audioDuration!.isNotEmpty &&
+              audio.audioDuration != 'null') ...[
+            const SizedBox(height: 8),
+            _buildMetaItem('Audio Duration', audio.audioDuration!),
+          ],
           const SizedBox(height: 10),
           const Divider(height: 1, color: AppColors.borderEnabled),
           const SizedBox(height: 10),
@@ -1997,6 +2010,10 @@ class _LeadCallLogsTabState extends State<LeadCallLogsTab> {
               _buildMetaItem('Audio Size', data.sizeStr),
             ],
           ),
+          if (data.audioDurationStr.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            _buildMetaItem('Audio Duration', data.audioDurationStr),
+          ],
           if (hasAudio) ...[
             const SizedBox(height: 12),
             const Divider(height: 1, color: AppColors.borderEnabled),
@@ -2550,6 +2567,7 @@ class _CallCardData {
   final String startTimeStr;
   final String endTimeStr;
   final String durationStr;
+  final String audioDurationStr;
   final String sizeStr;
   final String dateStr;
 
@@ -2565,6 +2583,7 @@ class _CallCardData {
     required this.startTimeStr,
     required this.endTimeStr,
     required this.durationStr,
+    this.audioDurationStr = '',
     required this.sizeStr,
     required this.dateStr,
   });

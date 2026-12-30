@@ -24,6 +24,8 @@ import 'package:crm_mobile/core/utils/text_selection_utils.dart';
 import 'package:crm_mobile/core/utils/phone_number_utils.dart';
 import 'package:crm_mobile/core/services/auto_call_recording_uploader.dart';
 import 'package:crm_mobile/core/services/notification_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:crm_mobile/core/services/privilege_service.dart';
 import 'package:crm_mobile/screens/notifications/notifications_screen.dart';
 import 'package:crm_mobile/widgets/animated_bell_icon.dart';
 
@@ -413,6 +415,44 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
             : null,
       ),
     );
+  }
+
+  bool _canOpenLead(Lead lead) {
+    final matched = _phoneMatchedLead;
+    if (matched != null && matched.alreadyMapped) {
+      final matchedId = matched.leadId?.trim() ?? '';
+      final matchedPhone = sanitizeLeadSearchQuery(matched.phone ?? '');
+      final leadPhone = sanitizeLeadSearchQuery(lead.phone);
+      final sameLead =
+          (matchedId.isNotEmpty && matchedId == lead.id) ||
+          (matchedPhone.isNotEmpty && matchedPhone == leadPhone);
+      if (sameLead && !matched.canView) {
+        return false;
+      }
+    }
+
+    if (sl.isRegistered<PrivilegeService>() &&
+        sl<PrivilegeService>().isAdminOrSuperAdmin()) {
+      return true;
+    }
+
+    final ownerId = lead.ownerUserId?.trim().toLowerCase() ?? '';
+    final ownerName = lead.ownerUserName?.trim().toLowerCase() ?? '';
+    if (ownerId.isEmpty && ownerName.isEmpty) {
+      return true;
+    }
+
+    if (!sl.isRegistered<SharedPreferences>()) return false;
+    final prefs = sl<SharedPreferences>();
+    final myId = prefs.getString('userId')?.trim().toLowerCase() ?? '';
+    final myEmail = prefs.getString('userEmail')?.trim().toLowerCase() ?? '';
+    final myName = prefs.getString('userName')?.trim().toLowerCase() ?? '';
+
+    if (ownerId.isNotEmpty) {
+      return myId.isNotEmpty && ownerId == myId;
+    }
+    return (myEmail.isNotEmpty && ownerName == myEmail) ||
+        (myName.isNotEmpty && ownerName == myName);
   }
 
   void _onOwnershipTabChanged(
@@ -1103,9 +1143,17 @@ class _LeadsScreenViewState extends State<LeadsScreenView>
             if (lead.priority == 'MEDIUM') priorityColor = Colors.orange;
             if (lead.priority == 'LOW') priorityColor = Colors.green;
 
+            final assigneeName = _resolveAssigneeName(lead, state.owners);
+
             return GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: () async {
+                if (!_canOpenLead(lead)) {
+                  _showTopNotice(
+                    'Lead is assigned to $assigneeName. View access restricted.',
+                  );
+                  return;
+                }
                 final wasEdited = await Navigator.push(
                   context,
                   MaterialPageRoute(

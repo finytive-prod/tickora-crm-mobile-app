@@ -23,6 +23,7 @@ import 'package:crm_mobile/repositories/followups_repository.dart';
 import 'package:crm_mobile/usecases/get_lead_sources_usecase.dart';
 import 'package:crm_mobile/usecases/get_staff_users_usecase.dart';
 import 'package:crm_mobile/core/utils/dropdown_cache_helper.dart';
+import 'package:crm_mobile/widgets/branch_picker_dialog.dart';
 
 class AddLeadScreen extends StatefulWidget {
   final LeadDetail? leadToEdit;
@@ -559,7 +560,7 @@ class _AddLeadScreenState extends State<AddLeadScreen> {
     }
   }
 
-  void _onSaveLead() {
+  Future<void> _onSaveLead() async {
     bool isStep1Valid = _isFollowUpOnlyFlow
         ? true
         : validateAndScrollToError(_step1FormKey);
@@ -683,6 +684,19 @@ class _AddLeadScreenState extends State<AddLeadScreen> {
     } else {
       leadData['reminderDate'] = null;
       leadData['reminderTime'] = null;
+    }
+
+    if (leadData.containsKey('statusId') && _selectedStatus != null) {
+      final blocState = context.read<LeadsBloc>().state;
+      final statuses = blocState is LeadsLoaded && blocState.statuses.isNotEmpty
+          ? blocState.statuses
+          : _cachedStatuses;
+      final matchedStatus = statuses.where((s) => s.id == _selectedStatus).firstOrNull;
+      if (BranchPickerDialog.isMetAtOfficeStatus(matchedStatus?.statusName)) {
+        final selectedBranch = await BranchPickerDialog.show(context);
+        if (selectedBranch == null || !mounted) return;
+        leadData['branchId'] = selectedBranch.id;
+      }
     }
 
     leadData.removeWhere((key, value) => value == null);
