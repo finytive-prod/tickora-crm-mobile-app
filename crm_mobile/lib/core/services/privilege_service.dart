@@ -48,6 +48,24 @@ class PrivilegeService extends ChangeNotifier {
     return '';
   }
 
+  bool isSuperAdmin() {
+    final role = _getUserRole().toUpperCase();
+    if (role.contains('SUPERADMIN') ||
+        role.contains('SUPER_ADMIN') ||
+        role.contains('SUPER ADMIN')) {
+      return true;
+    }
+    return _privileges.any((p) {
+      final up = p.toUpperCase();
+      return up == 'ROLE_SUPERADMIN' ||
+          up == 'ROLE_SUPER_ADMIN' ||
+          up == 'SUPERADMIN' ||
+          up == 'SUPER_ADMIN' ||
+          up == 'ALL' ||
+          up == '*';
+    });
+  }
+
   bool isAdminOrSuperAdmin() {
     final role = _getUserRole().toUpperCase();
     if (role.contains('SUPERADMIN') ||
@@ -241,6 +259,9 @@ class PrivilegeService extends ChangeNotifier {
   }
 
   bool hasPrivilege(String feature) {
+    if (isSuperAdmin()) {
+      return true;
+    }
     if (_privileges.isEmpty) {
       return false;
     }
